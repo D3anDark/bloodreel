@@ -1,79 +1,103 @@
+<div align="center">
+
+<img src="packaging/icon-512.png" width="128" alt="">
+
 # blood-mpv
 
-> **This is only a test build.** It exists to check how the
-> [Blood](https://github.com/anomalyco/blood) language works in a real program. It is not a finished
-> player and not a replacement for mpv. For everyday use, take [mpv](https://mpv.io).
+A small video player written in [Blood](https://github.com/anomalyco/blood), on top of libmpv.
 
-A small video player written in Blood 0.0.19, which is itself pre-alpha. libmpv does the playback;
-the controls, menus and settings are written in Blood.
+[Download](#download) · [Use](#use) · [Benchmarks](#benchmarks) · [Build](#build) · [Details](docs/details.md)
+
+</div>
+
+> [!WARNING]
+> **This is only a test build.** It exists to check how the Blood language, itself pre-alpha, works in
+> a real program. For everyday use, take [mpv](https://mpv.io).
 
 ![The five looks](screenshots/looks.jpg)
 
-## What it tests
+*Five looks: Default, Compact, Minimal, Cozy and Retro.*
 
-- calling a C library (libmpv) from Blood
-- a user interface with menus, drawn over the video
-- reading and saving settings
-- building the same code for several systems
+libmpv plays the video. The controls, menus and settings are written in Blood. That tests calling a C
+library, drawing a user interface over the video, reading and saving settings, and building the same
+code for several systems.
+
+## Download
+
+Open the newest green run under [**Actions**](../../actions/workflows/build.yml) and scroll down to
+*Artifacts*. You have to be signed in to GitHub, which keeps the files for 30 days.
+
+| System | File | Needs |
+|---|---|---|
+| Linux | `blood-mpv-x86_64.AppImage` | glibc 2.39 or newer, like Ubuntu 24.04 or Debian 13 |
+| Windows | `blood-mpv-windows-x64` | Windows 10 or 11 |
+| macOS | `blood-mpv-arm64.dmg` | macOS 15, Apple silicon |
+
+The packages are not signed, so Windows and macOS will warn. [More about each package](docs/details.md#packages)
+
+## Use
+
+Open a file, or start the player without one and drop a video into the window. Move the pointer to
+see the controls.
+
+| Key | Action |
+|---|---|
+| `Space` | pause |
+| arrows | seek |
+| `m` | mute |
+| `f` | full screen |
+| `q` | quit |
+
+Other keys work as in mpv, except [`DEL`](docs/details.md#differences-from-mpv). The gear changes the look, the colors and the subtitles; everything else
+is in one commented file, [`look.conf`](docs/details.md#changing-the-look).
 
 ## Benchmarks
 
-Blood was enough to write the whole player, and in practice it ties with mpv: decoding and drawing are
-the same code (libmpv) in both, only the controller differs.
+**In practice a tie.** Both decode and draw with the same libmpv; only the controls differ.
 
-| | mpv | `mpv --osc=no` | blood-mpv | blood-mpv, Retro |
-|---|---|---|---|---|
-| Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
-| Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
-| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 |
-| Memory (Pss), MB | 413 | 397 | 410 | 405 |
-| Dropped frames | 0 | 0 | 0 | 0 |
-| Start, first frame and exit, no window, ms | 634 | 619 | 616 | |
-| The same with a window, ms | 1650 | 1642 | 1670 | |
-| Program, MB | 3.11 | 3.11 | 0.72 + 3.10 libmpv | |
+| | mpv | blood-mpv |
+|---|---|---|
+| CPU work, controls hidden | 1858 | 1847 |
+| CPU work, controls visible | 2029 | 2017 |
+| Memory | 413 MB | 410 MB |
+| Start, first frame and exit | 1650 ms | 1670 ms |
+| Dropped frames | 0 | 0 |
 
-Memory varied by up to 15 MB and the windowed start by over 180 ms between runs of the same program, so
-the differences in those two rows are within the noise.
-
-Setup: mpv 0.41.0 and the same libmpv on Fedora 45 (i5-13400F, RTX 4060 Ti), `--no-config`, a 1080p clip
-at 60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of four runs, start times of
-twenty, order rotated. One machine only.
+CPU work is in million instructions per second; lower is better. The differences in memory and start
+time are within the noise. One machine, a 1080p clip at 60 fps.
+[All numbers and the setup](docs/details.md#benchmarks)
 
 ![mpv on the left, blood-mpv on the right](screenshots/mpv-vs-blood-mpv.jpg)
+*Left: mpv. Right: blood-mpv.*
 
-## Try it
+## Build
 
-**Ready-made:** the newest green run under [Actions](../../actions/workflows/build.yml) has an AppImage,
-a Windows folder with the exe, and a dmg. GitHub keeps them for 30 days and wants you signed in.
-[What to know about each](docs/details.md#packages)
-
-**From source:** you need Blood 0.0.19, Clang and LLD 16 or newer, and libmpv
+You need Blood 0.0.19, Clang and LLD 16 or newer, and libmpv
 ([packages for each system](docs/details.md#building)).
 
-    blood test
-    blood build app.main -o blood-mpv
-    ./blood-mpv film.mkv
+```sh
+blood test
+blood build app.main -o blood-mpv
+./blood-mpv film.mkv
+```
 
-Without a file it opens a window and waits for one to be dropped. Move the pointer to see the controls. The gear changes the look and the subtitles. Keys are mpv's:
-space pauses, the arrows seek, `f` is full screen, `q` quits.
+## What was tested
 
-## What works
+| System | Plays | Controls |
+|---|---|---|
+| Fedora 45 | yes | yes |
+| Ubuntu 24.04, Debian 12 and 13, Arch | yes, in containers | yes, in containers |
+| Alpine 3.24 | yes, in a container without a window | not tested |
+| Windows x64 | yes, on Windows Server 2025 | in Wine only |
+| macOS 15, ARM | yes, in a virtual machine | drawn, never clicked |
 
-| System | State |
-|---|---|
-| Fedora 45 | tested, with windows |
-| Debian 12 and 13, Ubuntu 24.04, Arch | tested in containers |
-| Alpine 3.24 | tested in a container, without a window |
-| Windows x64 | controls tested in Wine; on Windows Server 2025 only that it plays and draws |
-| macOS 15, ARM | only that it plays and draws, in a virtual machine |
-
-## Known limits
+Known limits:
 
 - Some of mpv's command line is missing, for example `--version` and `--list-options`.
 - After SIGINT or SIGTERM the exit status is 0.
-- No releases, no support. The packages are not signed.
+- There are no releases and there is no support.
 
-Settings, `look.conf` and all differences from mpv: [docs/details.md](docs/details.md).
+[All differences from mpv](docs/details.md#differences-from-mpv)
 
 ## License
 

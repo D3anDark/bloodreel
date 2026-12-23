@@ -103,6 +103,26 @@ macOS allow the app in System Settings, Privacy & Security.
 | macOS 15, arm64 | GitHub's virtual machine: `blood test`, the app of the dmg plays, window checked by eye. Nobody has clicked in it. mpv and this player both crash in that machine's graphics driver unless `MVK_CONFIG_USE_MTLHEAP=0` is set; whether a real Mac needs that is unknown |
 | Linux arm64, Windows arm64 | compiled to IR only. Never linked or run |
 
+## Benchmarks
+
+| | mpv | `mpv --osc=no` | blood-mpv | blood-mpv, Retro |
+|---|---|---|---|---|
+| Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
+| Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
+| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 |
+| Memory (Pss), MB | 413 | 397 | 410 | 405 |
+| Dropped frames | 0 | 0 | 0 | 0 |
+| Start, first frame and exit, no window, ms | 634 | 619 | 616 | |
+| The same with a window, ms | 1650 | 1642 | 1670 | |
+| Program, MB | 3.11 | 3.11 | 0.72 + 3.10 libmpv | |
+
+Memory varied by up to 15 MB and the windowed start by over 180 ms between runs of the same program, so
+the differences in those two rows are within the noise.
+
+Setup: mpv 0.41.0 and the same libmpv on Fedora 45 (i5-13400F, RTX 4060 Ti), `--no-config`, a 1080p clip
+at 60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of four runs, start times of
+twenty, order rotated. One machine only.
+
 ## Differences from mpv
 
 - The on-screen controller is this one (`--osc=no`). mpv's bar for seeks and volume is off
