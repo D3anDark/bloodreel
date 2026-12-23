@@ -109,10 +109,11 @@ jobs:
           perl -e 'alarm 60; exec @ARGV' "$RUNNER_TEMP/$NAME.app/Contents/MacOS/$NAME" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc
       - name: Open a window and take a picture of it
         run: |
-          "$RUNNER_TEMP/$NAME.app/Contents/MacOS/$NAME" --no-config --ao=null --ui-visibility=always --log-file=window.log av://lavfi:testsrc2=s=960x540 &
+          # The graphics driver of these virtual machines crashes on Metal heaps, with mpv too.
+          open --env MVK_CONFIG_USE_MTLHEAP=0 "$RUNNER_TEMP/$NAME.app" --args --no-config --ao=null --ui-visibility=always "--log-file=$PWD/window.log" av://lavfi:testsrc2=s=960x540
           sleep 10
           screencapture -x window.png
-          kill $!
+          pkill -x "$NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

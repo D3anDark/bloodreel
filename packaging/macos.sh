@@ -27,6 +27,8 @@ cat > "$app/Info.plist" <<END
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.0.1</string>
     <key>CFBundleVersion</key><string>1</string>
+    <!-- Tells mpv to leave the icon of the bundle alone. -->
+    <key>LSEnvironment</key><dict><key>MPVBUNDLE</key><string>true</string></dict>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>

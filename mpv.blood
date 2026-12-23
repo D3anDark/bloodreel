@@ -60,6 +60,11 @@ shareable extern service Lib {
     fn wait_event(h: std.ffi.MutPtr<Handle>, timeout: f64) -> std.ffi.Ptr<RawEvent> = "mpv_wait_event"
     fn malloc(n: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "malloc"
     fn free(p: std.ffi.MutPtr<u8>) = "free"
+    // Only on Windows.
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn metric(index: i32) -> i32 = "GetSystemMetrics"
+    fn load_image(module: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW"
+    fn post(window: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageW"
 }
 
 pub enum End { Finished, Quit, Failed(str) }

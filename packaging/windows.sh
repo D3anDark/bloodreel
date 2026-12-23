@@ -22,7 +22,7 @@ llvm-rc -no-preprocess -fo "$tmp/app.res" packaging/windows.rc
 mkdir -p dist
 link() {
     clang -fuse-ld=lld -o "$1" "$tmp"/obj/*.obj "$tmp/app.res" "$tmp/mpv.lib" \
-        -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions -lmsvcrt -lucrt -lvcruntime \
+        -lkernel32 -luser32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions -lmsvcrt -lucrt -lvcruntime \
         -Wl,-subsystem:"$2",-entry:mainCRTStartup,-stack:8388608,-nodefaultlib:libcmt,-opt:ref,-manifest:no
 }
 link "dist/$NAME.exe" windows

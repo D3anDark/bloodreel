@@ -59,6 +59,7 @@ const FOCUSED: u64 = 20
 const SCRIPT_OPTS: u64 = 21
 const FONT: u64 = 22
 const IDLE: u64 = 23
+const WINDOW: u64 = 24
 /// The first of `osc.LOOK`; the others follow.
 const LOOK: u64 = 100
 
@@ -263,6 +264,8 @@ struct Ui {
     origin: Vec<(str, str)> = []
     read_at: u64 = 0
     unfocused: bool = false
+    /// On Windows: the large and the small icon of this program.
+    icons: Vec<u64> = []
     /// The last message, so that a lasting problem is told once.
     said: str = ""
     loaded: bool = false
@@ -318,6 +321,21 @@ priv fn mac(args: Args, dir: str) needs { AppKit, mpv.Lib, std.Unsafe, std.tasks
         AppKit.run(app)
         std.tasks.Task.join_ok(move player)
     }
+}
+
+/// Gives mpv's window the icon of this program: it comes with the one inside the libmpv DLL.
+priv fn brand(mut ui: Ui, window: u64) needs { mpv.Lib } {
+    if window == 0 { return }
+    if ui.icons.len() == 0 {
+        // SM_CXICON and SM_CXSMICON; icon 1 of packaging/windows.rc as an IMAGE_ICON.
+        for size in [11i32, 49] {
+            let px = mpv.Lib.metric(size)
+            ui.icons.push(mpv.Lib.load_image(mpv.Lib.module(0), 1, 1, px, px, 0))
+        }
+    }
+    // WM_SETICON with ICON_BIG and ICON_SMALL.
+    mpv.Lib.post(window, 0x80, 1, ui.icons[0])
+    let _ =     mpv.Lib.post(window, 0x80, 0, ui.icons[1])
 }
 
 /// Applies a setting of the command line; below 0 is mpv's error. Before `initialize` a setting
@@ -500,6 +518,7 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
         let code = p.observe(w.0, w.1, w.2)?
         if code < 0 { complain("watching ${w.1}: ${mpv.reason(code)}"); return 1 }
     }
+    if std.os.target() is .Windows { p.observe(WINDOW, "window-id", mpv.NUMBER)? }
     for i in 0..osc.ACCENT {
         let code = p.observe(LOOK + i, spelled(p, osc.LOOK[i])?, mpv.TEXT)?
         if code < 0 { complain("watching ${osc.LOOK[i]}: ${mpv.reason(code)}"); return 1 }
@@ -779,7 +798,7 @@ priv fn handle(p: mpv.Player, mut ui: Ui, event: mpv.Event) -> bool needs { mpv.
         .Message(args) => {
             if args.len() >= 3 && args[0] == "key-binding" { binding(p, mut ui, args[1], args[2])? }
         }
-        .Number(id, v) => number(mut ui, id, v)
+        .Number(id, v) => { if id == WINDOW && std.os.target() is .Windows { brand(mut ui, v.to_u64()) } else { number(mut ui, id, v) } }
         .Text(FOCUSED, v) => {
             ui.unfocused = v == "no"
             if !ui.unfocused { reload(p, mut ui, [])? }
