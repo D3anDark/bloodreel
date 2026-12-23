@@ -5,7 +5,7 @@ namespace osc
 // keep one size on screen whatever the window is.
 
 @derive(Copy, Eq)
-pub enum Target { None, Bar, Seek, Play, Previous, Next, Mute, Volume, Audio, Sub, Look, Fullscreen, Panel, Row(u64), Pick(u64, u64) }
+pub enum Target { None, Bar, Seek, Play, Previous, Next, Mute, Volume, Audio, Sub, Look, Fullscreen, Title, Minimize, Maximize, Close, Panel, Row(u64), Pick(u64, u64) }
 
 /// A line of a track menu. `id` is mpv's track number as text, or "no".
 pub struct Track { id: str, title: str, lang: str, selected: bool }
@@ -39,6 +39,8 @@ pub struct Theme {
     fade: f64 = 0.22
     /// "auto", "always" or "never".
     visibility: str = "auto"
+    /// The Santa hat on the logo: "auto" is all of December, else "yes" or "no".
+    hat: str = "auto"
     hidden: Vec<Target> = []
 }
 
@@ -58,6 +60,12 @@ pub struct State {
     paused: bool = false
     muted: bool = false
     fullscreen: bool = false
+    maximized: bool = false
+    /// The desktop draws the frame of the window, and a title bar on it. If either is missing,
+    /// the title bar is ours.
+    border: bool = true
+    title_bar: bool = true
+    december: bool = false
     /// Playback waits for the cache, `filled` percent of it is there.
     buffering: bool = false
     /// Nothing to play, the window waits for files.
@@ -126,6 +134,9 @@ const GAP: f64 = 2.0
 /// From one block of the beveled seek line to the next.
 const BLOCK: f64 = 10.0
 const TEXT: f64 = 20.0
+/// How far from the edge of a window without a frame a press resizes it, in pixels at scale 1.
+/// `wayland-edge-pixels-pointer` must not exceed it.
+const EDGE: f64 = 8.0
 const SMALL: f64 = 18.0
 
 /// What the Appearance menu changes: mpv options, then settings of our own.
@@ -197,10 +208,15 @@ pub fn Layout.find(l: Layout, target: Target) -> Rect {
     Rect {}
 }
 
+/// Whether the window needs a title bar from us.
+pub fn State.titled(s: State) -> bool { !(s.border && s.title_bar) && !s.fullscreen && s.theme.visibility != "never" }
+
 pub fn State.layout(s: State) -> Layout {
+    // Height of the title bar.
+    let head: f64 = if !s.titled() { 0.0 } else if s.theme.bevel { 34.0 } else { 48.0 }
     // A window too small for the controls shrinks them all instead of losing the essential ones.
     let wanted = std.f64.max(s.hidpi, s.h / 900.0) * s.theme.scale
-    let fitting = std.f64.max(std.f64.min(wanted, std.f64.min(s.w / 430.0, s.h / 230.0)), 0.001)
+    let fitting = std.f64.max(std.f64.min(wanted, std.f64.min(s.w / 430.0, s.h / (230.0 + head))), 0.001)
     let h = std.f64.max((s.h / fitting).round(), 1.0)
     let scale = std.f64.max(s.h / h, 0.001)
     let w = s.w / scale
@@ -230,7 +246,7 @@ pub fn State.layout(s: State) -> Layout {
     let entries = s.lines()
     if entries > 0 {
         let bottom = top - 8.0
-        rows = std.f64.clamp((bottom - HEADER - 2.0 * PAD) / ROW, 1.0, 10.0).to_u64()
+        rows = std.f64.clamp((bottom - head - HEADER - 2.0 * PAD) / ROW, 1.0, 10.0).to_u64()
         if rows > entries { rows = entries }
         first = if s.scroll > entries - rows { entries - rows } else { s.scroll }
         let high = HEADER + rows.to_f64() * ROW + PAD
@@ -280,14 +296,35 @@ pub fn State.layout(s: State) -> Layout {
     }
     spots.push(Spot { target: Target.Seek, r: seek })
     spots.push(Spot { target: Target.Bar, r: Rect { x: 0.0, y: top - 4.0, w, h: h - top + 4.0 } })
+    if head > 0.0 {
+        let b = if s.theme.bevel { Rect { x: w - 6.0, y: 6.0, w: 24.0, h: 22.0 } } else { Rect { x: w - INSET, y: 4.0, w: BUTTON, h: BUTTON } }
+        for target in [Target.Close, Target.Maximize, Target.Minimize] {
+            if s.hides(target) { continue }
+            b.x -= b.w
+            spots.push(Spot { target, r: b })
+            // Windows 95 sets the button that closes apart.
+            if s.theme.bevel && target == Target.Close { b.x -= GAP }
+        }
+        spots.push(Spot { target: Target.Title, r: Rect { x: 0.0, y: 0.0, w: b.x, h: head } })
+    }
     Layout { w, h, scale, spots, time, top, panel, first, rows }
 }
 
 /// The control under the pointer; `Bar` is the bar's empty space.
 pub fn State.hit(s: State) -> Target {
     let l = s.layout()
+    let x = s.x / l.scale
+    let y = s.y / l.scale
+    if s.titled() && s.maximized && x >= 0.0 && y >= 0.0 {
+        // The corner of the screen closes the window.
+        x = std.f64.min(x, l.w - INSET - 1.0)
+        y = std.f64.max(y, 8.0)
+    } else if s.titled() {
+        let edge = EDGE * std.f64.min(s.hidpi, l.scale)
+        if s.x < edge || s.y < edge || s.x >= s.w - edge || s.y >= s.h - edge { return Target.None }
+    }
     for spot in l.spots {
-        if spot.r.has(s.x / l.scale, s.y / l.scale) { return spot.target }
+        if spot.r.has(x, y) { return spot.target }
     }
     Target.None
 }
@@ -426,18 +463,99 @@ pub fn State.draw(s: State) -> str {
         s.bar(l, mut c)
         if l.rows > 0 { s.panel(l, mut c) }
     }
+    if s.titled() {
+        // Without a video there is nothing that it could cover.
+        if s.idle { c.fade = 1.0 }
+        if c.fade > 0.0 { s.head(l, mut c) }
+    }
     let note = if s.idle { "Drop a video here" } else if s.buffering { "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%" } else { "" }
     if note != "" {
         c.fade = 1.0
-        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 140.0, y: l.h / 2.0 - 32.0, w: 280.0, h: 64.0 }, true, s.theme.panel, 0.0) }
-        c.text(l.w / 2.0, l.h / 2.0, 5, 28.0, 1.0, "", note)
+        let logo = s.idle && l.h >= 320.0
+        // Half the height of the logo with the text.
+        let high: f64 = if logo { 116.0 } else { 32.0 }
+        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 140.0, y: l.h / 2.0 - high, w: 280.0, h: 2.0 * high }, true, s.theme.panel, 0.0) }
+        if logo { c.logo(l.w / 2.0 - 48.0, l.h / 2.0 - 56.0, 96.0, s.theme.hat == "yes" || (s.theme.hat == "auto" && s.december)) }
+        c.text(l.w / 2.0, l.h / 2.0 + (if logo { 72.0 } else { 0.0 }), 5, 28.0, 1.0, "", note)
     }
     c.out
 }
 
+/// The title bar.
+priv fn State.head(s: State, l: Layout, mut c: Canvas) {
+    let free = l.find(Target.Title)
+    let title = if s.idle || s.title == "" { "Bloodreel" } else { s.title.clone() }
+    if s.theme.bevel {
+        c.box(Rect { x: -9.0, y: -9.0, w: l.w + 18.0, h: 45.0 }, true, s.theme.panel, 0.0)
+        c.caption(Rect { x: 3.0, y: 3.0, w: l.w - 6.0, h: 28.0 }, fit(title, TEXT, free.w - 24.0))
+    } else {
+        c.scrim(Rect { x: 0.0, y: 0.0, w: l.w, h: free.h }, s.theme.shade)
+        c.text(MARGIN, free.h / 2.0, 4, TEXT, 1.0, "", fit(title, TEXT, free.w - MARGIN - INSET))
+        if !s.maximized {
+            // On a dark desktop a dark window would have no edge.
+            let line = c.path()
+            let all = Rect { x: 0.0, y: 0.0, w: l.w, h: l.h }
+            rect(mut line, all, 0.0)
+            hole(mut line, inset(all, c.edge()), 0.0)
+            c.shape(line, s.theme.text, 0.16, "")
+        }
+    }
+    s.buttons(l, true, mut c)
+}
+
+priv fn State.over(s: State) -> Target { if s.press == Target.None { s.hit() } else { s.press } }
+
+/// The buttons of the title bar, or those of the bar.
+priv fn State.buttons(s: State, l: Layout, head: bool, mut c: Canvas) {
+    let ink = s.theme.text.clone()
+    let bevel = s.theme.bevel
+    let over = s.over()
+    for spot in l.spots {
+        let r = spot.r
+        let small = match spot.target { .Minimize | .Maximize | .Close => true, _ => false }
+        if small != head { continue }
+        let hot = spot.target == over
+        let enabled = s.enabled(spot.target)
+        let down = enabled && (s.press == spot.target || spot.target == s.menu)
+        // A raised button takes its icon along when it goes down.
+        let sink: f64 = if bevel && down { 1.0 } else { 0.0 }
+        let cx = r.x + r.w / 2.0 + sink
+        let mid = r.y + r.h / 2.0 + sink
+        let d = c.path()
+        match spot.target {
+            .Play => icon_play(mut d, cx, mid, s.paused)
+            .Previous => icon_skip(mut d, cx, mid, -1.0)
+            .Next => icon_skip(mut d, cx, mid, 1.0)
+            .Mute => icon_speaker(mut d, cx, mid, if s.muted { 0.0 } else { s.volume })
+            .Audio => icon_audio(mut d, cx, mid)
+            .Sub => icon_subtitles(mut d, cx, mid, (s.current(Target.Sub) ?? 0) > 0)
+            .Look => icon_gear(mut d, cx, mid)
+            .Fullscreen => icon_fullscreen(mut d, cx, mid, s.fullscreen)
+            .Minimize => icon_minimize(mut d, cx, mid, bevel)
+            .Maximize => icon_maximize(mut d, cx, mid, s.maximized, bevel)
+            .Close => icon_close(mut d, cx, mid)
+            _ => continue
+        }
+        if bevel {
+            c.box(if head { r } else { inset(r, GAP) }, !down, s.theme.panel, if hot && enabled { 0.35 } else { 0.0 })
+            if !enabled { c.shape(d, gray(), 1.0, c.embossed()); continue }
+        } else if enabled && (hot || spot.target == s.menu) {
+            let back = c.path()
+            dot(mut back, cx, mid, BUTTON / 2.0 - 1.0)
+            if spot.target == Target.Close {
+                c.shape(back, s.theme.accent, if down { 0.75 } else { 1.0 }, "")
+                c.shape(d, on(s.theme.accent), 1.0, "")
+                continue
+            }
+            c.shape(back, ink, if s.press == spot.target { 0.28 } else { 0.16 }, "")
+        }
+        c.shape(d, ink, if !enabled { 0.35 } else if hot { 1.0 } else { 0.92 }, "")
+    }
+}
+
 priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
     let x = s.x / l.scale
-    let over = if s.press == Target.None { s.hit() } else { s.press }
+    let over = s.over()
     let row = l.time.y
     let mid = row + BUTTON / 2.0
 
@@ -462,37 +580,7 @@ priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
         }
     }
 
-    for spot in l.spots {
-        let r = spot.r
-        let hot = spot.target == over
-        let enabled = s.enabled(spot.target)
-        let down = enabled && (s.press == spot.target || spot.target == s.menu)
-        // A raised button takes its icon along when it goes down.
-        let sink: f64 = if bevel && down { 1.0 } else { 0.0 }
-        let cx = r.x + r.w / 2.0 + sink
-        let mid = mid + sink
-        let d = c.path()
-        match spot.target {
-            .Play => icon_play(mut d, cx, mid, s.paused)
-            .Previous => icon_skip(mut d, cx, mid, -1.0)
-            .Next => icon_skip(mut d, cx, mid, 1.0)
-            .Mute => icon_speaker(mut d, cx, mid, if s.muted { 0.0 } else { s.volume })
-            .Audio => icon_audio(mut d, cx, mid)
-            .Sub => icon_subtitles(mut d, cx, mid, (s.current(Target.Sub) ?? 0) > 0)
-            .Look => icon_gear(mut d, cx, mid)
-            .Fullscreen => icon_fullscreen(mut d, cx, mid, s.fullscreen)
-            _ => continue
-        }
-        if bevel {
-            c.box(inset(r, GAP), !down, s.theme.panel, if hot && enabled { 0.35 } else { 0.0 })
-            if !enabled { c.shape(d, gray(), 1.0, c.embossed()); continue }
-        } else if enabled && (hot || spot.target == s.menu) {
-            let back = c.path()
-            dot(mut back, cx, mid, BUTTON / 2.0 - 1.0)
-            c.shape(back, ink, if s.press == spot.target { 0.28 } else { 0.16 }, "")
-        }
-        c.shape(d, ink, if !enabled { 0.35 } else if hot { 1.0 } else { 0.92 }, "")
-    }
+    s.buttons(l, false, mut c)
 
     let seek = l.find(Target.Seek)
     let shown = if s.press == Target.Seek { seek.fraction(x) * s.duration } else { s.time }
@@ -886,6 +974,10 @@ pub fn theme(opts: str) -> (Theme, Vec<str>) {
                 t.visibility = v.clone()
                 true
             }
+            "ui-hat" => if v != "auto" && v != "yes" && v != "no" { false } else {
+                t.hat = v.clone()
+                true
+            }
             "ui-hide" => read_targets(v, mut t.hidden)
             _ => { wrong.push("$name: there is no such setting"); continue }
         }
@@ -907,7 +999,8 @@ priv fn expected(name: str) -> str {
         "ui-hide-delay" => "expected seconds from 0.1 to 3600"
         "ui-fade" => "expected seconds from 0 to 5"
         "ui-visibility" => "expected auto, always or never"
-        "ui-hide" => "expected none, or names joined by + out of play previous next mute volume audio sub look fullscreen"
+        "ui-hat" => "expected auto, yes or no"
+        "ui-hide" => "expected none, or names joined by + out of play previous next mute volume audio sub look fullscreen minimize maximize close"
         _ => "expected a color as RRGGBB or AARRGGBB"
     }
 }
@@ -965,6 +1058,9 @@ priv fn read_targets(v: str, mut out: Vec<Target>) -> bool {
             "sub" => Target.Sub
             "look" => Target.Look
             "fullscreen" => Target.Fullscreen
+            "minimize" => Target.Minimize
+            "maximize" => Target.Maximize
+            "close" => Target.Close
             _ => { return false }
         })
     }
@@ -1219,6 +1315,23 @@ priv fn Canvas.tip(mut c: Canvas, l: Layout, x: f64, what: str, more: str) {
     c.ink = c.theme.text.clone()
 }
 
+/// The icon of the program, `size` wide.
+priv fn Canvas.logo(mut c: Canvas, x: f64, y: f64, size: f64, hat: bool) {
+    for i in 0..(if hat { LOGO.len() + SANTA.len() } else { LOGO.len() }) {
+        let part = if i < LOGO.len() { LOGO[i] } else { SANTA[i - LOGO.len()] }
+        let d = c.path()
+        let left: f64 = -1.0
+        let across = true
+        for word in std.text.split(part.0, " ") {
+            if word == "m" || word == "l" || word == "b" { d.out.push(" $word"); continue }
+            let v = number(word) * size / 1024.0
+            if across { left = v } else { point(mut d, x + left, y + v) }
+            across = !across
+        }
+        c.shape(d, Ink { color: part.1 }, 1.0, "")
+    }
+}
+
 /// Engraved, as Windows 95 shows what cannot be used now: gray over a white shadow.
 priv fn Canvas.embossed(c: Canvas) -> str { "\\shad1\\4c&HFFFFFF&\\4a${c.alpha(1.0)}" }
 
@@ -1389,3 +1502,43 @@ priv fn icon_fullscreen(mut d: Path, x: f64, y: f64, on: bool) {
         }
     }
 }
+
+/// In the title bar of Windows 95 the signs are smaller, and thicker at one side.
+priv fn icon_minimize(mut d: Path, x: f64, y: f64, bevel: bool) {
+    rect(mut d, if bevel { Rect { x: x - 6.0, y: y + 4.0, w: 9.0, h: 3.0 } } else { Rect { x: x - 6.0, y: y - 1.0, w: 12.0, h: 2.0 } }, 1.0)
+}
+
+/// One window, or two where it would go back to its size.
+priv fn icon_maximize(mut d: Path, x: f64, y: f64, on: bool, bevel: bool) {
+    let top: f64 = if bevel { 3.0 } else { 2.0 }
+    let size: f64 = if on { 9.0 } else { 12.0 }
+    let a = Rect { x: x - 6.0, y: y + 6.0 - size, w: size, h: size }
+    rect(mut d, a, 2.0)
+    hole(mut d, Rect { x: a.x + 2.0, y: a.y + top, w: size - 4.0, h: size - 2.0 - top }, 0.5)
+    if on { polygon(mut d, x, y, 0.8, [-3.0, -6.0, 6.0, -6.0, 6.0, 3.0, 4.0, 3.0, 4.0, -4.0, -3.0, -4.0]) }
+}
+
+priv fn icon_close(mut d: Path, x: f64, y: f64) {
+    // Half the length and half the thickness of a line, along the diagonal.
+    let a: f64 = 5.5
+    let b: f64 = 1.4
+    polygon(mut d, x, y, 0.6, [-a, b - a, b - a, -a, 0.0, -b, a - b, -a, a, b - a, b, 0.0, a, a - b, a - b, a, 0.0, b, b - a, a, -a, a - b, -b, 0.0])
+}
+
+// The icon of the program as drawings on a square of 1024 (packaging/icon.icon).
+const TILE: str = "m 230 0 l 794 0 b 921 0 1024 103 1024 230 l 1024 794 b 1024 921 921 1024 794 1024 l 230 1024 b 103 1024 0 921 0 794 l 0 230 b 0 103 103 0 230 0"
+const BLOOD: str = "m 0 272 l 690 272 690 450 812 450 b 779 450 752 477 752 510 752 677 768 692 768 814 768 857 733 892 690 892 647 892 612 857 612 814 612 692 628 677 628 510 628 477 601 450 568 450 l 548 450 b 505 450 470 485 470 528 470 585 484 590 484 632 484 656 464 676 440 676 416 676 396 656 396 632 396 590 410 585 410 528 l 410 518 b 410 480 380 450 342 450 304 450 274 480 274 518 274 632 292 643 292 726 292 761 263 790 228 790 193 790 164 761 164 726 164 643 182 632 182 518 182 480 152 450 114 450 l 0 450"
+const REST: str = "m 690 272 l 1024 272 1024 450 690 450"
+const KNOB: str = "m 526 361 b 526 270 599 197 690 197 781 197 854 270 854 361 854 452 781 525 690 525 599 525 526 452 526 361"
+const HAT: str = "m 435 -45 b 485 -208 624 -412 839 -409 1003 -406 1140 -293 1149 -91 l 1036 -19 b 1020 8 985 51 949 84"
+const HAT_LIGHT: str = "m 501 -81 b 554 -223 645 -325 763 -365 676 -297 602 -201 557 -68"
+const HAT_SHADE: str = "m 849 -249 b 943 -236 1007 -159 1027 -31 1010 16 985 51 949 84 l 842 59 b 909 -28 912 -156 849 -249"
+const HAT_TAIL: str = "m 839 -409 b 1003 -406 1154 -289 1165 -88 l 1149 28 1049 25 b 1051 -118 988 -244 819 -262 881 -281 889 -361 839 -409"
+const FUR_SHADE: str = "m 418 -105 b 417 -135 525 -117 514 -89 518 -125 623 -93 608 -61 606 -89 714 -71 704 -45 706 -75 811 -44 797 -18 797 -53 905 -35 893 -2 896 -29 1000 2 987 26 1004 13 1038 84 1017 90 1038 107 975 159 961 136 961 160 870 139 880 117 879 143 788 122 799 99 797 129 706 108 718 80 717 104 626 83 636 61 636 87 545 66 555 42 553 73 462 52 474 24 473 47 382 26 392 5 374 18 341 -57 363 -62 344 -79 405 -128 418 -105"
+const FUR: str = "m 424 -110 b 422 -136 528 -118 518 -94 521 -124 625 -95 610 -67 608 -91 714 -73 705 -51 707 -76 810 -47 797 -24 796 -55 902 -36 892 -8 893 -32 996 -2 984 19 1001 8 1036 71 1016 75 1036 90 976 134 962 114 962 134 873 114 882 95 882 117 792 97 802 77 801 103 711 82 722 58 722 79 633 58 642 40 642 62 552 41 562 21 561 48 471 27 482 3 482 23 392 3 402 -16 384 -5 350 -70 371 -74 352 -90 411 -130 424 -110"
+const POMPOM_SHADE: str = "m 1182 124 b 1201 137 1152 187 1138 169 1144 187 1073 194 1075 175 1066 196 1008 156 1023 139 1006 148 987 80 1007 79 984 73 1014 8 1033 21 1021 6 1085 -25 1089 -6 1091 -29 1160 -11 1150 10 1164 -4 1205 53 1187 61 1210 59 1204 129 1182 124"
+const POMPOM: str = "m 1166 105 b 1182 117 1139 161 1128 144 1133 160 1072 166 1073 150 1065 168 1014 133 1028 119 1013 126 997 67 1013 66 994 61 1020 5 1036 16 1026 3 1081 -24 1086 -7 1087 -27 1147 -12 1139 6 1150 -6 1186 44 1170 51 1190 49 1185 110 1166 105"
+/// The layers of the icon, bottom-up, with their colors.
+const LOGO: [(str, str); 4] = [(TILE, "361CEE"), (BLOOD, "0F0A1A"), (REST, "270FB8"), (KNOB, "E2F3FF")]
+/// The hat it wears in December, on top.
+const SANTA: [(str, str); 8] = [(HAT, "3014C9"), (HAT_LIGHT, "5A46E8"), (HAT_SHADE, "1C0A7E"), (HAT_TAIL, "4025DE"), (FUR_SHADE, "AEC4DF"), (FUR, "E2F3FF"), (POMPOM_SHADE, "AEC4DF"), (POMPOM, "E2F3FF")]

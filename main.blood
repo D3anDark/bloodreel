@@ -19,6 +19,12 @@ const USAGE: str = """
 
 /// How soon the controller hides once the pointer has left the window.
 const LEAVE_NS: u64 = 500_000_000
+/// Older versions of mpv (0.37) start to move the window as soon as the title bar is pressed. Maximized
+/// before that ends, it would land off the screen's corner. A move takes the pointer away right after the
+/// press and gives it back at the end.
+const ZOOM_NS: u64 = 40_000_000
+/// After this long it was a drag.
+const DRAG_NS: u64 = 1_000_000_000
 /// How often look.conf is read while another window, perhaps an editor, has the focus, or when
 /// this mpv cannot tell.
 const POLL_NS: u64 = 1_000_000_000
@@ -26,7 +32,7 @@ const LOOK_BYTES: u64 = 65536
 
 /// mpv's CLI defaults that libmpv turns off, then what fits its messages to our controller:
 /// it shows seeks itself, and its title takes the top edge.
-const DEFAULTS: [(str, str); 22] = [
+const DEFAULTS: [(str, str); 25] = [
     ("config", "yes")
     ("terminal", "yes"), ("input-terminal", "yes"), ("input-default-bindings", "yes"), ("input-vo-keyboard", "yes")
     ("input-media-keys", "yes"), ("media-controls", "yes"), ("idle", "once"), ("osc", "no")
@@ -35,6 +41,9 @@ const DEFAULTS: [(str, str); 22] = [
     // Desktops find the icon of a window by these.
     ("wayland-app-id", "bloodreel"), ("x11-name", "bloodreel")
     ("title", "$${?media-title:$${media-title}}$${!media-title:No file} - Bloodreel")
+    // A window keeps the size that the user gave it, whatever plays next. mpv before 0.38 would
+    // also resize it with the old picture still inside.
+    ("auto-window-resize", "no"), ("keepaspect-window", "no"), ("wayland-edge-pixels-pointer", "8")
     // What look.conf calls the default is that of new mpv; the older ones have others.
     ("sub-font-size", "38"), ("sub-border-size", "1.65"), ("sub-ass-override", "scale")
 ]
@@ -63,6 +72,9 @@ const SCRIPT_OPTS: u64 = 21
 const FONT: u64 = 22
 const IDLE: u64 = 23
 const WINDOW: u64 = 24
+const FRAME: u64 = 25
+const TITLE_BAR: u64 = 26
+const MAXIMIZED: u64 = 27
 /// The first of `osc.LOOK`; the others follow.
 const LOOK: u64 = 100
 
@@ -237,6 +249,10 @@ struct Ui {
     watching: bool = false
     /// The menu's keys are bound.
     keys: bool = false
+    /// So is a double click, to what it does on a title bar.
+    titled: bool = false
+    /// When to act on that double click; 0 for never.
+    zoom_at: u64 = 0
     drawn: str = ""
     /// The font that `s.letter` was measured for.
     measured: str = ""
@@ -290,7 +306,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.F
         if std.os.target() is .MacOs {
             provide { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemProcess } { mac(args, dir) }
         }
-        provide { mpv.Lib, std.Unsafe } { play(args, dir)? }
+        // The desktops of X11 let nobody resize a window without a frame by its edge.
+        let own = match std.os.target() {
+            .Windows => "title-bar"
+            .Linux => match std.os.env_bytes("WAYLAND_DISPLAY") { .Some(_) => "border", .None => "" }
+            _ => ""
+        }
+        provide { mpv.Lib, std.Unsafe } { play(args, dir, own)? }
     } catch {
         BadArg { arg } => { complain("bad argument '$arg': write options as --name=value"); 1 }
         std.sys.IoError { .. } => 1
@@ -317,7 +339,7 @@ priv fn mac(args: Args, dir: str) needs { AppKit, mpv.Lib, std.Unsafe, std.tasks
     scope {
         let player: std.tasks.Task<(), std.tasks.NoError> = fork {
             let code: u8 = provide { std.Unsafe } {
-                try { play(args, dir)? } catch { std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 } }
+                try { play(args, dir, "")? } catch { std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 } }
             }
             std.sys.Process.exit(code)
         }
@@ -434,7 +456,8 @@ priv fn value(p: mpv.Player, name: str) -> str needs { mpv.Lib, std.Unsafe } fai
 }
 
 /// `dir` holds the configuration; "" is none.
-priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+/// `own` is the option that takes the title bar from the desktop, for ours to replace it.
+priv fn play(args: Args, dir: str, own: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
     let .Some(p) = mpv.Player.create() else {
         complain("libmpv could not start (out of memory, or LC_NUMERIC is not C)")
         return 1
@@ -448,6 +471,7 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
         // An older mpv lacks some.
         if code < 0 && code != mpv.NO_SUCH_OPTION { complain("default ${d.0}=${d.1}: ${mpv.reason(code)}"); return 1 }
     }
+    if own != "" { p.option(own, "no")? }
     let code = if dir == "" { p.option("config", "no")? } else { p.option("config-dir", dir)? }
     if code < 0 { complain("config-dir=$dir: ${mpv.reason(code)}"); return 1 }
     let idle = ""
@@ -501,6 +525,9 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
         quit: idle == "yes"
         late
     }
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    let today = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
+    ui.s.december = today.date.month == 12
     ui.s.editable = ui.path != ""
     ui.s.keys = osc.keys(json(p.get("input-bindings")?))
     for name in osc.LOOK { ui.s.base.push(value(p, name)?) }
@@ -522,6 +549,8 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
         if code < 0 { complain("watching ${w.1}: ${mpv.reason(code)}"); return 1 }
     }
     if std.os.target() is .Windows { p.observe(WINDOW, "window-id", mpv.NUMBER)? }
+    // An older mpv lacks the second.
+    for w in [(FRAME, "border"), (TITLE_BAR, "title-bar"), (MAXIMIZED, "window-maximized")] { p.observe(w.0, w.1, mpv.TEXT)? }
     for i in 0..osc.ACCENT {
         let code = p.observe(LOOK + i, spelled(p, osc.LOOK[i])?, mpv.TEXT)?
         if code < 0 { complain("watching ${osc.LOOK[i]}: ${mpv.reason(code)}"); return 1 }
@@ -532,8 +561,10 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
         if code < 0 { complain("${h.1}: ${mpv.reason(code)}"); return 1 }
     }
     let ours = "script-binding ${ui.name}"
-    run(p, ["define-section", "osc", "MBTN_LEFT $ours/press\nMBTN_LEFT_DBL $ours/press\nWHEEL_UP $ours/up\nWHEEL_DOWN $ours/down\n", "force"])?
+    // Older versions of mpv (0.37) give the second press of a double click to the section that owns MOUSE_MOVE, whatever is on top.
+    run(p, ["define-section", "osc", "MOUSE_MOVE ignore\nMBTN_LEFT $ours/press\nMBTN_LEFT_DBL $ours/press\nWHEEL_UP $ours/up\nWHEEL_DOWN $ours/down\n", "force"])?
     run(p, ["define-section", "menu", "ESC $ours/close\n", "force"])?
+    run(p, ["define-section", "title", "MOUSE_MOVE ignore\nMBTN_LEFT_DBL $ours/zoom\n", "force"])?
     let cwd = here(p)?
     let list = if cwd == "" { "" } else { as_playlist(args.files) { name => std.path.join_in(std.path.host_flavor(), cwd, name) } }
     // Refused with `--access-references=no`.
@@ -591,12 +622,15 @@ priv fn Ui.wait(ui: Ui) -> f64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let due: u64 = if ui.shown && !ui.held() && ui.s.theme.visibility == "auto" { ui.hide_at } else { std.u64.MAX }
     if ui.unfocused && ui.path != "" { due = std.num.min(due, ui.read_at + POLL_NS) }
+    if ui.zoom_at != 0 && ui.s.x >= 0.0 { due = std.num.min(due, ui.zoom_at) }
     if due == std.u64.MAX { -1.0 } else { due.saturating_sub(now).to_f64() / 1e9 }
 }
 
 /// The pointer is using the controller, so it must not hide.
 priv fn Ui.held(ui: Ui) -> bool {
-    ui.s.press != osc.Target.None || ui.s.hit() != osc.Target.None || (ui.s.menu != osc.Target.None && ui.s.x >= 0.0)
+    let at = ui.s.hit()
+    // mpv moves the window by the title bar, as it does by the picture.
+    ui.s.press != osc.Target.None || (at != osc.Target.None && at != osc.Target.Title) || (ui.s.menu != osc.Target.None && ui.s.x >= 0.0)
 }
 
 priv fn Ui.show(mut ui: Ui) needs { std.sys.Clock } {
@@ -895,6 +929,9 @@ priv fn text(mut ui: Ui, id: u64, v: str) needs { std.sys.Stdio, std.sys.Clock }
         LOOP => { ui.s.playlist_loops = v != "no" && v != "" }
         SUBS_SHOWN => { ui.s.sub_shown = v == "yes" }
         BUFFERING => { ui.s.buffering = v == "yes" }
+        FRAME => { ui.s.border = v != "no" }
+        TITLE_BAR => { ui.s.title_bar = v != "no" }
+        MAXIMIZED => { ui.s.maximized = v == "yes" }
         IDLE => { ui.s.idle = v == "yes" }
         FONT => { ui.s.font = v.clone() }
         MOUSE | SIZE | TRACKS | CHAPTERS => {
@@ -943,6 +980,8 @@ priv fn binding(p: mpv.Player, mut ui: Ui, name: str, state: str) needs { mpv.Li
         if up { release(p, mut ui)? } else if state.starts_with("d") { press(mut ui) }
         // A live stream has no other place to go to.
         if ui.s.press == osc.Target.Seek && (ui.s.duration <= 0.0 || p.get("seekable")? != "yes") { ui.s.press = osc.Target.Bar }
+    } else if name == "zoom" {
+        if !up { ui.zoom_at = std.sys.Clock.now() + ZOOM_NS }
     } else if !up && name != "close" && ui.s.menu == osc.Target.None {
         let by = if name == "up" { "" } else { "-" }
         if ui.s.hit() == osc.Target.Seek { run(p, ["seek", "${by}10"])? } else { run(p, ["add", "volume", "${by}2"])? }
@@ -987,6 +1026,17 @@ priv fn release(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.
         .Next => run(p, ["playlist-next"])?
         .Mute => run(p, ["cycle", "mute"])?
         .Fullscreen => run(p, ["cycle", "fullscreen"])?
+        .Close => run(p, ["keypress", "CLOSE_WIN"])?
+        .Minimize | .Maximize => {
+            if target == osc.Target.Maximize { run(p, ["cycle", "window-maximized"])? } else {
+                // Wayland never tells that a window is back, and mpv would ignore the second time.
+                run(p, ["set", "window-minimized", "no"])?
+                run(p, ["set", "window-minimized", "yes"])?
+            }
+            // The button is no longer under the pointer.
+            ui.s.x = -1.0
+            ui.s.y = -1.0
+        }
         .Audio | .Sub | .Look => {
             ui.s.menu = if ui.s.menu == target { osc.Target.None } else { target }
             ui.s.scroll = (ui.s.current(target) ?? 0).saturating_sub(3)
@@ -1039,11 +1089,24 @@ priv fn refresh(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.
     // The track list may have changed under an open menu.
     if !ui.shown || (ui.s.menu != osc.Target.Look && ui.s.lines() < 2) { ui.s.menu = osc.Target.None }
 
+    if ui.zoom_at != 0 && ui.s.x >= 0.0 && now >= ui.zoom_at {
+        if now < ui.zoom_at + DRAG_NS { run(p, ["cycle", "window-maximized"])? }
+        ui.zoom_at = 0
+    }
+
     let menu = ui.s.menu != osc.Target.None
     grab(p, mut ui, ui.shown && (menu || ui.held()))?
     if menu != ui.keys {
         ui.keys = menu
         run(p, if menu { ["enable-section", "menu"] } else { ["disable-section", "menu"] })?
+    }
+
+    let titled = !menu && ui.s.hit() == osc.Target.Title
+    // A press that starts a move takes the pointer away; the second one of a double click still belongs to the title bar.
+    if titled != ui.titled && ui.s.x >= 0.0 {
+        ui.titled = titled
+        // Without the flag a press on the title bar would not move the window.
+        if titled { run(p, ["enable-section", "title", "allow-vo-dragging"])? } else { run(p, ["disable-section", "title"])? }
     }
 
     // A pause between steps must not turn the fade into a jump.

@@ -73,8 +73,14 @@ pub const TEMPLATE: str = """
     #ui-visibility=auto
 
     # Buttons to leave out: none, or names joined by + like previous+next. Names: play,
-    # previous, next, mute, volume, audio, sub, look, fullscreen.
+    # previous, next, mute, volume, audio, sub, look, fullscreen, minimize, maximize, close.
     #ui-hide=none
+
+    # The hat on the logo of the empty window: auto is all of December, or yes or no.
+    #ui-hat=auto
+
+    # The title bar follows the look. To have that of the desktop instead, use
+    # border=yes on Linux, or title-bar=yes on Windows.
 
     # Font and size of the texts, and the size of messages.
     #osd-font=$FONT

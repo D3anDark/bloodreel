@@ -28,7 +28,9 @@ test "every control is hit at its center, stays in the window and overlaps no ot
     for size in [(1280.0f64, 720.0f64), (1280.0, 200.0), (640.0, 360.0), (430.0, 900.0), (320.0, 180.0), (200.0, 100.0), (3840.0, 2160.0), (3.0, 2.0)] {
         for look in [(Target.None, "default"), (Target.Sub, "default"), (Target.Look, "cozy"), (Target.None, "compact"), (Target.Look, "compact"), (Target.Sub, "retro")] {
             let menu = look.0
+        for border in [true, false] {
             let s = sample(size.0, size.1)
+            s.border = border
             s.menu = menu
             s.theme = theme("ui-style=${look.1}").0
             let l = s.layout()
@@ -38,12 +40,12 @@ test "every control is hit at its center, stays in the window and overlaps no ot
                 let spot = l.spots[i]
                 let r = spot.r
                 assert r.w > 0.0 && r.x >= 0.0 && r.x + r.w <= l.w && r.y >= 0.0 && r.y + r.h <= l.h
-                if spot.target == Target.Panel || spot.target == Target.Bar { continue }
+                if spot.target == Target.Panel || spot.target == Target.Bar || spot.target == Target.Title { continue }
                 s.x = (r.x + r.w / 2.0) * l.scale
                 s.y = (r.y + r.h / 2.0) * l.scale
                 assert s.hit() == spot.target
                 for other in l.spots[i + 1..] {
-                    if other.target == Target.Panel || other.target == Target.Bar { continue }
+                    if other.target == Target.Panel || other.target == Target.Bar || other.target == Target.Title { continue }
                     let o = other.r
                     // Neighbors may share an edge, up to the rounding of their sums.
                     assert r.x + r.w <= o.x + 0.001 || o.x + o.w <= r.x + 0.001 || r.y + r.h <= o.y + 0.001 || o.y + o.h <= r.y + 0.001
@@ -53,6 +55,9 @@ test "every control is hit at its center, stays in the window and overlaps no ot
                 assert l.find(needed).w > 0.0
             }
             assert l.time.x + l.time.w <= l.find(Target.Audio).x && !l.time.has(l.find(Target.Seek).x, l.time.y)
+            for own in [Target.Title, Target.Minimize, Target.Maximize, Target.Close] { assert (l.find(own).w > 0.0) == !border }
+            assert border || l.panel.h == 0.0 || l.panel.y >= l.find(Target.Title).h
+        }
         }
     }
 }
@@ -72,6 +77,34 @@ test "the picture is free, the bar and an open menu are not" {
     s.x = p.x + 20.0
     s.y = p.y + 5.0
     assert s.hit() == Target.Panel
+}
+
+test "our title bar leaves the edges to the window until it is maximized" {
+    let s = sample(1280.0, 720.0)
+    s.border = false
+    s.x = 300.0
+    s.y = 20.0
+    assert s.hit() == Target.Title
+    s.y = 3.0
+    assert s.hit() == Target.None
+    s.x = 1279.0
+    s.y = 0.0
+    assert s.hit() == Target.None
+    s.maximized = true
+    assert s.hit() == Target.Close
+    s.x = -1.0
+    s.y = -1.0
+    assert s.hit() == Target.None
+    s.fullscreen = true
+    assert !s.titled() && s.layout().find(Target.Close).w == 0.0
+}
+
+test "the hat follows the month unless told otherwise" {
+    for case in [("auto", true, true), ("auto", false, false), ("yes", false, true), ("no", true, false)] {
+        let s = State { w: 1280.0, h: 720.0, idle: true, december: case.1 }
+        s.theme.hat = "${case.0}"
+        assert s.draw().contains(SANTA[0].1) == case.2
+    }
 }
 
 test "a long menu scrolls to its last track and no further" {
@@ -334,7 +367,7 @@ test "the lines of a new look.conf are the defaults" {
     let all = ""
     for line in std.text.lines(TEMPLATE) { all.push(if line.starts_with("#ui-") { "${line[1..]}\n" } else { "" }) }
     let read = entries(all)
-    assert read.1.len() == 0 && read.0.len() == 15
+    assert read.1.len() == 0 && read.0.len() == 16
     let opts: Vec<str> = []
     for e in read.0 { opts.push("${e.0}=${e.1}") }
     let t = osc.theme(std.text.join(opts, ","))
