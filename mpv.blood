@@ -1,0 +1,278 @@
+namespace mpv
+
+// libmpv client API (mpv/client.h, API 2.x). Every raw pointer stays in this file:
+// callers get owned Blood values.
+
+const FORMAT_NONE: i32 = 0
+const FORMAT_STRING: i32 = 1
+pub const TEXT: i32 = 1
+const FORMAT_FLAG: i32 = 3
+const FORMAT_INT64: i32 = 4
+pub const NUMBER: i32 = 5
+/// What `Player.option` answers for a name mpv does not have.
+pub const NO_SUCH_OPTION: i32 = -5
+/// Its answer to a value that an option does not take.
+pub const BAD_VALUE: i32 = -6
+const FORMAT_NODE_MAP: i32 = 8
+
+@repr(C) @derive(Copy)
+struct Handle { raw: u64 }
+
+@repr(C) @derive(Copy)
+struct Node { value: u64, format: i32 }
+
+@repr(C) @derive(Copy)
+struct NodeList { num: i32, values: u64, keys: u64 }
+
+@repr(C) @derive(Copy)
+struct RawEvent { id: i32, error: i32, userdata: u64, data: u64 }
+
+@repr(C) @derive(Copy)
+struct RawProperty { name: std.ffi.Ptr<u8>, format: i32, data: u64 }
+
+@repr(C) @derive(Copy)
+struct RawMessage { num: i32, args: std.ffi.Ptr<std.ffi.Ptr<u8>> }
+
+@repr(C) @derive(Copy)
+struct RawHook { name: std.ffi.Ptr<u8>, id: u64 }
+
+@repr(C) @derive(Copy)
+struct RawEnd { reason: i32, error: i32 }
+
+/// A plain pointer as a result is never NULL here: Blood stops the program on one.
+shareable extern service Lib {
+    fn create() -> Option<std.ffi.MutPtr<Handle>> = "mpv_create"
+    fn initialize(h: std.ffi.MutPtr<Handle>) -> i32 = "mpv_initialize"
+    fn terminate(h: std.ffi.MutPtr<Handle>) = "mpv_terminate_destroy"
+    fn client_name(h: std.ffi.MutPtr<Handle>) -> std.ffi.Ptr<u8> = "mpv_client_name"
+    fn set_option(h: std.ffi.MutPtr<Handle>, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "mpv_set_option_string"
+    fn command(h: std.ffi.MutPtr<Handle>, @ptr args: [u64]) -> i32 = "mpv_command"
+    fn command_result(h: std.ffi.MutPtr<Handle>, @ptr args: [u64], mut result: Node) -> i32 = "mpv_command_ret"
+    fn command_node(h: std.ffi.MutPtr<Handle>, args: Node, mut result: Node) -> i32 = "mpv_command_node"
+    fn free_node(mut n: Node) = "mpv_free_node_contents"
+    fn observe(h: std.ffi.MutPtr<Handle>, id: u64, name: std.ffi.CStr, format: i32) -> i32 = "mpv_observe_property"
+    fn unobserve(h: std.ffi.MutPtr<Handle>, id: u64) -> i32 = "mpv_unobserve_property"
+    fn hook_add(h: std.ffi.MutPtr<Handle>, id: u64, name: std.ffi.CStr, priority: i32) -> i32 = "mpv_hook_add"
+    fn hook_continue(h: std.ffi.MutPtr<Handle>, hook: u64) -> i32 = "mpv_hook_continue"
+    fn get_string(h: std.ffi.MutPtr<Handle>, name: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "mpv_get_property_string"
+    fn release(p: std.ffi.Ptr<u8>) = "mpv_free"
+    fn error_string(code: i32) -> std.ffi.Ptr<u8> = "mpv_error_string"
+    fn wait_event(h: std.ffi.MutPtr<Handle>, timeout: f64) -> std.ffi.Ptr<RawEvent> = "mpv_wait_event"
+    fn malloc(n: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "malloc"
+    fn free(p: std.ffi.MutPtr<u8>) = "free"
+}
+
+pub enum End { Finished, Quit, Failed(str) }
+
+pub enum Event {
+    None
+    Shutdown
+    Loaded
+    Seeked
+    Ended(End)
+    Message(Vec<str>)
+    Number(u64, f64)
+    Text(u64, str)
+    /// The observed property has no value now.
+    Unset(u64)
+    /// mpv waits at the hook added under the first number until `proceed` gets the second.
+    Hook(u64, u64)
+    /// Events were lost: button releases may be among them.
+    Overflow
+    Other
+}
+
+@derive(Copy)
+pub struct Player { h: std.ffi.MutPtr<Handle> }
+
+pub fn Player.create() -> Option<Player> needs { Lib } {
+    let .Some(h) = Lib.create() else { return .None }
+    .Some(Player { h })
+}
+
+pub fn Player.close(p: Player) needs { Lib } { Lib.terminate(p.h) }
+
+pub fn Player.initialize(p: Player) -> i32 needs { Lib } { Lib.initialize(p.h) }
+
+pub fn Player.name(p: Player) -> str needs { Lib, std.Unsafe } { text(Lib.client_name(p.h)) }
+
+pub fn Player.option(p: Player, name: str, value: [u8]) -> i32 needs { Lib } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let n = std.ffi.CStr.from_str(name)?
+        let v = std.ffi.CStr.from_bytes(value)?
+        Lib.set_option(p.h, n, v)
+    }
+}
+
+pub fn Player.command(p: Player, args: [str]) -> i32 needs { Lib } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let argv: Vec<u64> = []
+        for a in args { argv.push(std.ffi.CStr.from_str(a)?.as_ptr()) }
+        argv.push(0)
+        Lib.command(p.h, argv)
+    }
+}
+
+/// A command with one argument of bytes: a Linux file name need not be UTF-8.
+pub fn Player.send(p: Player, before: [str], value: [u8], after: [str]) -> i32 needs { Lib } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let argv: Vec<u64> = []
+        for a in before { argv.push(std.ffi.CStr.from_str(a)?.as_ptr()) }
+        argv.push(std.ffi.CStr.from_bytes(value)?.as_ptr())
+        for a in after { argv.push(std.ffi.CStr.from_str(a)?.as_ptr()) }
+        argv.push(0)
+        Lib.command(p.h, argv)
+    }
+}
+
+/// The property as text, or "" when it has no value now or does not exist.
+pub fn Player.get(p: Player, name: str) -> str needs { Lib, std.Unsafe } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let n = std.ffi.CStr.from_str(name)?
+        let .Some(raw) = Lib.get_string(p.h, n) else { return "" }
+        defer Lib.release(raw)
+        text(raw)
+    }
+}
+
+/// The path with a leading `~/` or `~~/` resolved as mpv does it.
+pub fn Player.expand(p: Player, path: str) -> str needs { Lib, std.Unsafe } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let argv: [u64; 3] = [c"expand-path".as_ptr(), std.ffi.CStr.from_str(path)?.as_ptr(), 0]
+        let result = Node { value: 0, format: FORMAT_NONE }
+        let code = Lib.command_result(p.h, argv, mut result)
+        defer Lib.free_node(mut result)
+        if code < 0 || result.format != FORMAT_STRING { path.clone() } else { text(std.ffi.Ptr.from_raw<u8>(result.value)) }
+    }
+}
+
+pub fn Player.observe(p: Player, id: u64, name: str, format: i32) -> i32 needs { Lib } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let n = std.ffi.CStr.from_str(name)?
+        Lib.observe(p.h, id, n, format)
+    }
+}
+
+pub fn Player.unobserve(p: Player, id: u64) -> i32 needs { Lib } { Lib.unobserve(p.h, id) }
+
+/// Has mpv stop at a point of loading a file, and tell with an `Event.Hook`.
+pub fn Player.hook(p: Player, id: u64, name: str) -> i32 needs { Lib } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let n = std.ffi.CStr.from_str(name)?
+        Lib.hook_add(p.h, id, n, 0)
+    }
+}
+
+pub fn Player.proceed(p: Player, hook: u64) -> i32 needs { Lib } { Lib.hook_continue(p.h, hook) }
+
+/// Replaces the player's one visible overlay; empty `ass` removes it. `h` is the height of the
+/// window in ASS coordinates, the width follows from its shape.
+pub fn Player.overlay(p: Player, ass: str, h: u64) -> i32 needs { Lib, std.Unsafe } fails { std.Malformed } {
+    p.osd(1, ass, h, false)?.0
+}
+
+/// Width and height that `ass` would cover, or zeros when mpv cannot tell.
+pub fn Player.measure(p: Player, ass: str, h: u64) -> (f64, f64) needs { Lib, std.Unsafe } fails { std.Malformed } {
+    let r = p.osd(2, ass, h, true)?.1
+    p.osd(2, "", h, true)?
+    (r[2] - r[0], r[3] - r[1])
+}
+
+/// mpv's answer, and the edges of what was drawn if `hidden`. `osd-overlay` takes named
+/// arguments only, hence the node map: list, nodes and key pointers share one block.
+priv fn Player.osd(p: Player, id: u64, ass: str, h: u64, hidden: bool) -> (i32, [f64; 4]) needs { Lib, std.Unsafe } fails { std.Malformed } {
+    let edges: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    provide { std.mem.Arena } {
+        let data = std.ffi.CStr.from_str(ass)?
+        let kind = if ass.len() == 0 { c"none" } else { c"ass-events" }
+        let keys: [std.ffi.CStr; 8] = [c"name", c"id", c"format", c"data", c"res_x", c"res_y", c"hidden", c"compute_bounds"]
+        let flag = Node { value: if hidden { 1 } else { 0 }, format: FORMAT_FLAG }
+        let args: [Node; 8] = [
+            Node { value: c"osd-overlay".as_ptr(), format: FORMAT_STRING }
+            Node { value: id, format: FORMAT_INT64 }
+            Node { value: kind.as_ptr(), format: FORMAT_STRING }
+            Node { value: data.as_ptr(), format: FORMAT_STRING }
+            Node { value: 0, format: FORMAT_INT64 }
+            Node { value: h, format: FORMAT_INT64 }
+            flag
+            flag
+        ]
+        let nodes_at = std.mem.size_of<NodeList>()
+        let keys_at = nodes_at + 8 * std.mem.size_of<Node>()
+        let .Some(mem) = Lib.malloc(std.ffi.CSize.from_u64(keys_at + 8 * 8)) else { return (-2, edges) }
+        defer Lib.free(mem)
+        let nodes = std.ffi.MutPtr.from_raw<Node>(mem.raw() + nodes_at)
+        let names = std.ffi.MutPtr.from_raw<u64>(mem.raw() + keys_at)
+        for i in 0..8 {
+            nodes.write_at(i, args[i])
+            names.write_at(i, keys[i].as_ptr())
+        }
+        std.ffi.MutPtr.from_raw<NodeList>(mem.raw()).write(NodeList { num: 8, values: nodes.raw(), keys: names.raw() })
+        let result = Node { value: 0, format: FORMAT_NONE }
+        let code = Lib.command_node(p.h, Node { value: mem.raw(), format: FORMAT_NODE_MAP }, mut result)
+        defer Lib.free_node(mut result)
+        if code >= 0 && result.format == FORMAT_NODE_MAP {
+            let list = std.ffi.Ptr.from_raw<NodeList>(result.value).read()
+            for i in 0..list.num.to_u64() {
+                let v = std.ffi.Ptr.from_raw<Node>(list.values).read_at(i)
+                let key = text(std.ffi.Ptr.from_raw<std.ffi.Ptr<u8>>(list.keys).read_at(i))
+                for n in 0..4 {
+                    if v.format == NUMBER && key == ["x0", "y0", "x1", "y1"][n] { edges[n] = std.f64.from_bits(v.value) }
+                }
+            }
+        }
+        (code, edges)
+    }
+}
+
+/// Waits up to `timeout` seconds, forever when negative. The event is copied out: libmpv
+/// reuses its memory on the next call.
+pub fn Player.next(p: Player, timeout: f64) -> Event needs { Lib, std.Unsafe } {
+    let e = Lib.wait_event(p.h, timeout).read()
+    match e.id {
+        0 => .None
+        1 => .Shutdown
+        7 => {
+            let end = std.ffi.Ptr.from_raw<RawEnd>(e.data).read()
+            match end.reason {
+                3 => .Ended(.Quit)
+                4 => .Ended(.Failed(reason(end.error)))
+                _ => .Ended(.Finished)
+            }
+        }
+        8 => .Loaded
+        16 => {
+            let m = std.ffi.Ptr.from_raw<RawMessage>(e.data).read()
+            let args: Vec<str> = []
+            for i in 0..m.num.to_u64() { args.push(text(m.args.read_at(i))) }
+            .Message(args)
+        }
+        20 => .Seeked
+        22 => {
+            let v = std.ffi.Ptr.from_raw<RawProperty>(e.data).read()
+            match v.format {
+                1 => .Text(e.userdata, text(std.ffi.Ptr.from_raw<std.ffi.Ptr<u8>>(v.data).read()))
+                5 => .Number(e.userdata, std.ffi.Ptr.from_raw<f64>(v.data).read())
+                _ => .Unset(e.userdata)
+            }
+        }
+        24 => .Overflow
+        25 => .Hook(e.userdata, std.ffi.Ptr.from_raw<RawHook>(e.data).read().id)
+        _ => .Other
+    }
+}
+
+pub fn reason(code: i32) -> str needs { Lib, std.Unsafe } { text(Lib.error_string(code)) }
+
+/// Copies a C string. Tags and file names can hold any bytes, so decoding is lossy.
+priv fn text(p: std.ffi.Ptr<u8>) -> str needs { std.Unsafe } {
+    let out = std.bytes.Bytes.new()
+    if p.is_null() { return "" }
+    loop (i: u64 = 0) {
+        let b = p.read_at(i)
+        if b == 0 { break }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    std.text.from_utf8_lossy(out)
+}

@@ -1,0 +1,412 @@
+namespace osc
+
+test "clock formats minutes and hours" {
+    assert clock(0.0) == "0:00"
+    assert clock(-0.4) == "0:00"
+    assert clock(59.99) == "0:59"
+    assert clock(605.0) == "10:05"
+    assert clock(3600.0) == "1:00:00"
+    assert clock(36061.0) == "10:01:01"
+}
+
+test "escape keeps a title from becoming ASS" {
+    assert escape("a{\\b1}b") == "a\\{\\\u{2060}b1}b"
+    assert escape("one\ntwo\tthree") == "one two three"
+    assert escape("Zażółć 日本") == "Zażółć 日本"
+}
+
+priv fn track(id: str) -> Track { Track { id: id.clone(), title: "Track $id", lang: "EN", selected: id == "2" } }
+
+priv fn sample(w: f64, h: f64) -> State {
+    State {
+        w, h, fade: 1.0, duration: 100.0, title: "Title", playlist_at: 1.0, playlist_len: 2.0
+        audio: [track("1"), track("2")], sub: [track("no"), track("1"), track("2")]
+    }
+}
+
+test "every control is hit at its center, stays in the window and overlaps no other" {
+    for size in [(1280.0f64, 720.0f64), (1280.0, 200.0), (640.0, 360.0), (430.0, 900.0), (320.0, 180.0), (200.0, 100.0), (3840.0, 2160.0), (3.0, 2.0)] {
+        for look in [(Target.None, "default"), (Target.Sub, "default"), (Target.Look, "cozy"), (Target.None, "compact"), (Target.Look, "compact"), (Target.Sub, "retro")] {
+            let menu = look.0
+            let s = sample(size.0, size.1)
+            s.menu = menu
+            s.theme = theme("ui-style=${look.1}").0
+            let l = s.layout()
+            // The lowest windows have room for two of the three lines.
+            assert if menu == Target.None { l.rows == 0 } else { l.rows == s.lines() || (l.rows >= 2 && l.h < 460.0) }
+            for i in 0..l.spots.len() {
+                let spot = l.spots[i]
+                let r = spot.r
+                assert r.w > 0.0 && r.x >= 0.0 && r.x + r.w <= l.w && r.y >= 0.0 && r.y + r.h <= l.h
+                if spot.target == Target.Panel || spot.target == Target.Bar { continue }
+                s.x = (r.x + r.w / 2.0) * l.scale
+                s.y = (r.y + r.h / 2.0) * l.scale
+                assert s.hit() == spot.target
+                for other in l.spots[i + 1..] {
+                    if other.target == Target.Panel || other.target == Target.Bar { continue }
+                    let o = other.r
+                    // Neighbors may share an edge, up to the rounding of their sums.
+                    assert r.x + r.w <= o.x + 0.001 || o.x + o.w <= r.x + 0.001 || r.y + r.h <= o.y + 0.001 || o.y + o.h <= r.y + 0.001
+                }
+            }
+            for needed in [Target.Seek, Target.Play, Target.Mute, Target.Audio, Target.Sub, Target.Look, Target.Fullscreen] {
+                assert l.find(needed).w > 0.0
+            }
+            assert l.time.x + l.time.w <= l.find(Target.Audio).x && !l.time.has(l.find(Target.Seek).x, l.time.y)
+        }
+    }
+}
+
+test "the picture is free, the bar and an open menu are not" {
+    let s = sample(1280.0, 720.0)
+    s.x = 640.0
+    s.y = 500.0
+    assert s.hit() == Target.None
+    s.y = 719.0
+    assert s.hit() == Target.Bar
+    s.x = -1.0
+    s.y = -1.0
+    assert s.hit() == Target.None
+    s.menu = Target.Audio
+    let p = s.layout().panel
+    s.x = p.x + 20.0
+    s.y = p.y + 5.0
+    assert s.hit() == Target.Panel
+}
+
+test "a long menu scrolls to its last track and no further" {
+    let s = sample(1280.0, 400.0)
+    s.sub = []
+    for i in 0..40 { s.sub.push(track("$i")) }
+    s.menu = Target.Sub
+    let l = s.layout()
+    assert l.first == 0 && l.rows < 40 && l.panel.y >= 0.0
+    s.scroll = 1000
+    l = s.layout()
+    assert l.first + l.rows == 40
+    assert l.find(Target.Row(39)).w > 0.0
+}
+
+test "fraction clamps, and survives an empty rectangle" {
+    let r = Rect { x: 10.0, y: 0.0, w: 100.0, h: 5.0 }
+    assert r.fraction(60.0) == 0.5
+    assert r.fraction(-5.0) == 0.0
+    assert r.fraction(500.0) == 1.0
+    assert (Rect { w: 0.0, ..r }).fraction(10.0) == 0.0
+}
+
+test "drawing an empty or extreme state does not trap" {
+    assert State {}.draw() == ""
+    assert State { fade: 1.0 }.draw().len() > 0
+    let s = sample(1.0, 1.0)
+    s.fullscreen = true
+    s.menu = Target.Sub
+    s.buffering = true
+    s.filled = -5.0
+    s.time = 1e18
+    s.cached = -1e18
+    s.volume = 1000.0
+    s.title = "a very long title that cannot fit"
+    s.chapters = [Chapter { time: 0.0, title: "" }, Chapter { time: 50.0, title: "{" }, Chapter { time: 1e30, title: "x" }]
+    for at in [-1.0f64, 0.0, 0.5, 1e9] {
+        s.x = at
+        s.y = at
+        assert s.draw().len() > 0
+    }
+}
+
+test "text is cut to the room it has and stays literal" {
+    assert fit("abc", 20.0, 100.0) == "abc"
+    assert width(fit("abcdefghijklmnop", 20.0, 60.0), 20.0) <= 60.0
+    assert fit("日本日本日本日本", 20.0, 65.0) == "日本日\u{2026}"
+    assert fit("{\\b1}", 20.0, 100.0) == "\\{\\\u{2060}b1}"
+    assert fit("abc", 20.0, -5.0) == "\u{2026}"
+    // Capitals need more than their cells: these reached over the controls beside a title.
+    let wide = fit("MWMWMWMWMW", 20.0, 100.0)
+    assert wide.ends_with("\u{2026}") && snug(wide, 20.0) <= 100.0 && fit("illillilli", 20.0, 100.0) == "illillilli"
+}
+
+test "subtitles clear the bar while it shows, and only then" {
+    for size in [(1920.0f64, 1080.0f64), (1280.0, 720.0), (640.0, 360.0), (320.0, 180.0), (3.0, 2.0)] {
+        let s = sample(size.0, size.1)
+        let units = (s.lift() + 3.5 + 0.125) / 100.0 * s.layout().h
+        assert units >= 120.0 && s.lift() < 50.0
+        s.theme = theme("ui-style=compact").0
+        assert s.lift() > 0.0 && s.lift() < 50.0
+        s.sub_shown = false
+        assert s.lift() == 0.0
+        s.sub_shown = true
+        s.fade = 0.0
+        assert s.lift() == 0.0
+    }
+    assert State { w: 640.0, h: 360.0, fade: 1.0 }.lift() == 0.0
+}
+
+test "chapters cut the seek line unless a part would vanish" {
+    let s = sample(1280.0, 720.0)
+    s.chapters = [Chapter { time: 0.0, title: "a" }, Chapter { time: 50.0, title: "b" }]
+    assert s.parts(1000.0) == [(0.0, 0.5), (0.5, 1.0)]
+    s.chapters.push(Chapter { time: 50.5, title: "c" })
+    assert s.parts(1000.0) == [(0.0, 1.0)]
+    assert s.chapter_at(49.0) == .Some(0) && s.chapter_at(60.0) == .Some(2) && s.chapter_at(-1.0) == .None
+}
+
+test "track-list and chapter-list" {
+    let list = std.json.Value.parse("[{\"id\":1,\"type\":\"video\",\"selected\":true},{\"id\":1,\"type\":\"audio\",\"title\":\"Main\",\"lang\":\"en\",\"selected\":false},{\"id\":2,\"type\":\"audio\",\"selected\":true,\"main-selection\":0},{\"id\":1,\"type\":\"sub\",\"selected\":true,\"main-selection\":1}]")?
+    let s = State { audio: tracks(list, "audio"), sub: tracks(list, "sub") }
+    assert s.audio.len() == 2 && s.audio[0].title == "Main" && s.audio[0].lang == "EN" && s.audio[1].title == "Track 2"
+    assert s.current(Target.Audio) == .Some(1)
+    // A secondary subtitle does not count, and subtitles gain an "Off" line.
+    assert s.sub.len() == 2 && s.sub[0].id == "no" && s.current(Target.Sub) == .Some(0)
+    let none = std.json.Value.parse("null")?
+    assert tracks(none, "audio").len() == 0 && tracks(none, "sub").len() == 1 && chapters(none).len() == 0
+    let c = chapters(std.json.Value.parse("[{\"title\":\"a\",\"time\":1.5}]")?)
+    assert c.len() == 1 && c[0].time == 1.5 && c[0].title == "a"
+}
+
+test "a window wide enough puts the compact look in one row" {
+    let s = sample(1280.0, 720.0)
+    let two = s.layout()
+    s.theme = theme("ui-style=compact").0
+    let one = s.layout()
+    assert two.find(Target.Seek).y < two.time.y && one.find(Target.Seek).y == one.time.y
+    // The bar covers clearly less of the picture.
+    assert (one.h - one.top) / one.h < 0.7 * (two.h - two.top) / two.h
+    s.w = 430.0
+    assert s.layout().find(Target.Seek).y < s.layout().time.y
+}
+
+test "a style is where the other settings start from" {
+    for name in STYLES {
+        let read = theme("ui-style=${std.text.lower(name)}")
+        assert read.1.len() == 0
+        s_draws(read.0)
+    }
+    let t = theme("ui-accent=3B82F6,ui-scale=2,other=1,ui-style=retro")
+    assert t.1.len() == 0 && t.0.accent.color == "F6823B" && t.0.scale == 2.0
+    assert t.0.bevel && t.0.font == "Arial"
+    // The size counts on top of the style's own.
+    assert theme("ui-style=compact,ui-scale=2").0.scale == 1.7
+    assert theme("ui-style=minimal").0.hidden.len() == 4 && theme("ui-style=minimal,ui-hide=none").0.hidden.len() == 0
+}
+
+/// Every style must draw both kinds of menu.
+priv fn s_draws(t: Theme) {
+    let s = sample(1280.0, 720.0)
+    s.theme = t.clone()
+    for menu in [Target.Look, Target.Sub] {
+        s.menu = menu
+        assert s.draw().len() > 0
+    }
+}
+
+test "a wrong setting is named and changes nothing" {
+    let bad = "ui-style=neon,ui-accent=red,ui-text=12345,ui-scale=nan,ui-round=3,ui-line=0,ui-rows=1.5,ui-font=a{b,ui-bevel=1,ui-hide-delay=0,ui-fade=-1,ui-visibility=maybe,ui-hide=play+x,ui-nothing=1"
+    let t = theme(bad)
+    assert t.1.len() == 14
+    for i in 0..14 { assert t.1[i].starts_with(look.before(std.text.split(bad, ",")[i], "=")) }
+    let d = Theme {}
+    let r = t.0
+    assert r.accent.color == d.accent.color && r.text.color == d.text.color && r.scale == d.scale && r.round == d.round && r.line == d.line
+    assert r.rows == d.rows && r.bevel == d.bevel && r.font == d.font && r.hide_delay == d.hide_delay && r.fade == d.fade && r.visibility == d.visibility && r.hidden.len() == 0
+}
+
+test "colors come as mpv writes them" {
+    assert color("#ff3b82f6") == "FF3B82F6" && color("3B82F6") == "3B82F6"
+    assert color("") == "" && color("#12345") == "" && color("GGGGGG") == ""
+    let t = theme("ui-panel=#80102030").0
+    assert t.panel.color == "302010" && (t.panel.opacity - 0.502).abs() < 0.001
+}
+
+test "a choice in the Appearance menu shows as picked" {
+    let s = sample(1280.0, 720.0)
+    for name in LOOK { s.look.push("") }
+    s.base = s.look.clone()
+    assert !s.enabled(Target.Pick(RESET, 0)) && s.picked(UI_STYLE, 0) && s.picked(UI_SIZE, 1) && s.picked(UI_COLOR, 0)
+    for line in 0..RESET {
+        // Plus and minus are steps, not choices.
+        if line == SUB_SIZE { continue }
+        for i in 0..LINES[line].1 {
+            let opts = ""
+            for v in s.pick(line, i) {
+                // mpv reports a color with its opacity.
+                s.look[v.0] = if v.0 == COLOR { "#FF${v.1}" } else if v.0 == BACK { "#${v.1}" } else { v.1.clone() }
+            }
+            for n in ACCENT..LOOK.len() { if s.look[n] != "" { opts.push("${LOOK[n]}=${s.look[n]},") } }
+            s.theme = theme(opts).0
+            for other in 0..LINES[line].1 { assert s.picked(line, other) == (other == i) }
+        }
+    }
+    assert s.enabled(Target.Pick(RESET, 0))
+    s.look = s.base.clone()
+    s.look[STYLE] = "default"
+    assert !s.enabled(Target.Pick(RESET, 0))
+}
+
+test "subtitles grow and shrink in steps of a tenth, within limits" {
+    let s = sample(1280.0, 720.0)
+    for name in LOOK { s.look.push("") }
+    s.look[SCALE] = "1.250000"
+    assert s.pick(SUB_SIZE, 1)[0].1 == "1.4" && s.pick(SUB_SIZE, 0)[0].1 == "1.2"
+    s.look[SCALE] = "3.000000"
+    assert !s.enabled(Target.Pick(SUB_SIZE, 1)) && s.enabled(Target.Pick(SUB_SIZE, 0)) && s.pick(SUB_SIZE, 1)[0].1 == "3.0"
+}
+
+test "mpv before 0.39 draws a subtitle background without a border style" {
+    let s = sample(1280.0, 720.0)
+    for name in LOOK { s.look.push("") }
+    s.base = s.look.clone()
+    s.look[BACK] = "#00000000"
+    assert s.picked(SUB_BACK, 0) && !s.picked(SUB_BACK, 1)
+    for i in 0..3 {
+        for v in s.pick(SUB_BACK, i) {
+            if v.0 == BORDER { assert v.1 == "" }
+            if v.0 == BACK { s.look[BACK] = "#${v.1}" }
+        }
+        for j in 0..3 { assert s.picked(SUB_BACK, j) == (i == j) }
+    }
+    s.look[BORDER] = "outline-and-shadow"
+    assert s.picked(SUB_BACK, 0) && !s.picked(SUB_BACK, 2)
+}
+
+test "letters keep the size and the room of the font the layout was drawn with" {
+    assert letter((765.0, 68.0)) == 1.0 && letter((0.0, 0.0)) == 1.0
+    // Higher letters shrink, as in DejaVu Sans, and so do wider ones.
+    assert (letter((1070.0, 85.0)) - 0.766).abs() < 0.001 && letter((900.0, 68.0)) < 1.0
+    // Narrow digits must not blow the letters up.
+    assert letter((645.0, 68.0)) == 1.0
+}
+
+test "hints name the keys that work" {
+    let k = keys(std.json.Value.parse("""
+        [{"key":"p","cmd":"cycle pause","priority":-1},{"key":"SPACE","cmd":"cycle pause","priority":-1},{"key":"m","cmd":"cycle mute","priority":-1},
+        {"key":"m","cmd":"ignore","priority":11},{"key":"S","cmd":"cycle sub","priority":11},{"key":"MBTN_RIGHT","cmd":"cycle fullscreen","priority":-1}]
+        """)?)
+    assert k[0] == "Space" && k[3] == "" && k[7] == "Shift+S" && k[8] == ""
+}
+
+namespace look
+
+test "look.conf is read as people write it" {
+    let e = entries("""
+        # comment
+        a=1
+          b = two words   # why
+        c="quoted # not a comment"
+        #d=4
+        a=2
+        f=#FF00FF
+        nonsense
+        g=
+        h='#1 "x"' # why
+        i=two\t# why
+        j=\t# why
+        k= # why
+        """)
+    assert find(e.0, "h") == .Some("#1 \"x\"") && find(e.0, "i") == .Some("two")
+    assert find(e.0, "j") == .Some("") && find(e.0, "k") == .Some("")
+    assert find(e.0, "a") == .Some("2") && find(e.0, "b") == .Some("two words") && find(e.0, "d") is .None
+    assert find(e.0, "f") == .Some("#FF00FF") && find(e.0, "g") == .Some("")
+    assert find(e.0, "c") == .Some("quoted # not a comment")
+    assert e.1 == ["line 8: expected name=value"]
+    assert entries("").0.len() == 0 && entries("a=1\r\nb=2\r\n").0[0].1 == "1"
+}
+
+test "the menu changes its line of look.conf and no other" {
+    let file = with(TEMPLATE, "ui-style", "retro")
+    assert entries(file).0 == [("ui-style", "retro")] && std.text.lines(file).len() == std.text.lines(TEMPLATE).len()
+    file = with(file, "ui-style", "cozy")
+    assert entries(file).0 == [("ui-style", "cozy")]
+    assert without(file, "ui-style") == "$TEMPLATE\n"
+    // A line of the user's own wins over the commented one, and unknown names go to the end.
+    // A line of the user's own stays, the shown default gives way.
+    assert with("#ui-accent=3B82F6 my blue\n", "ui-accent", "FF8A1F") == "#ui-accent=3B82F6 my blue\nui-accent=FF8A1F\n"
+    assert with("#sub-bold=no # bold\n", "sub-bold", "yes") == "sub-bold=yes # bold\n"
+    assert with("a=1\n#a=2\n", "a", "3") == "a=3\n#a=2\n" && with("x=1", "a", "3") == "x=1\na=3\n" && without("a=1\nb=2\n", "a") == "b=2\n"
+    // A sentence about a setting is not its line, and a comment behind a value stays.
+    assert with("# a = 2 is too much\n", "a", "3") == "# a = 2 is too much\na=3\n"
+    assert with("a=1  # mine\n", "a", "3") == "a=3 # mine\n" && with("a='1'x\n", "a", "3") == "a=3\n" && with("a=#FFF\n", "a", "3") == "a=3\n"
+}
+
+test "the lines of a new look.conf are the defaults" {
+    assert entries(TEMPLATE).0.len() == 0 && TEMPLATE.contains("#osd-font=$FONT\n") && FONT != ""
+    let all = ""
+    for line in std.text.lines(TEMPLATE) { all.push(if line.starts_with("#ui-") { "${line[1..]}\n" } else { "" }) }
+    let read = entries(all)
+    assert read.1.len() == 0 && read.0.len() == 15
+    let opts: Vec<str> = []
+    for e in read.0 { opts.push("${e.0}=${e.1}") }
+    let t = osc.theme(std.text.join(opts, ","))
+    let d = osc.Theme {}
+    assert t.1.len() == 0
+    let r = t.0
+    assert r.accent.color == d.accent.color && r.text.color == d.text.color && r.panel.color == d.panel.color && r.shade.color == d.shade.color
+    assert (r.panel.opacity - d.panel.opacity).abs() < 0.001 && r.shade.opacity == d.shade.opacity
+    assert r.scale == d.scale && r.round == d.round && r.line == d.line && r.rows == d.rows && r.font == d.font
+    assert r.hide_delay == d.hide_delay && r.fade == d.fade && r.visibility == d.visibility && r.hidden.len() == 0
+}
+
+namespace app
+
+test "names that only mpv's command line knows" {
+    assert list_change("sub-file") == ("sub-files", "append") && list_change("vf-append") == ("vf", "append")
+    assert list_change("watch-later-options-remove") == ("watch-later-options", "remove") && list_change("volume") == ("", "")
+}
+
+test "a playlist keeps its place among the files" {
+    let a = parse(argv(["a.mkv", "--playlist=b.m3u", "c.mkv"]))?
+    assert a.files.len() == 3 && a.files[1].playlist && !a.files[2].playlist && a.files[1].path.to_str()? == "b.m3u" && a.settings.len() == 0
+}
+
+test "several files start as one playlist" {
+    let files = parse(argv(["a b.mkv", "#1.mkv", "https://x/?a=%20"]))?.files
+    assert as_playlist(files) { name => "/d/$name" } == "memory://#EXTM3U\n/d/a b.mkv\n/d/#1.mkv\nhttps://x/?a=%20\n"
+    for second in ["--fs", "--playlist=b", "b.mkv ", "b\n.mkv", "", "-"] {
+        assert as_playlist(parse(argv(["a.mkv", second.clone()]))?.files) { name => "/d/$name" } == ""
+    }
+}
+
+test "the command line keeps its settings from look.conf" {
+    let given = parse(argv(["--ui-accent=FF0000", "--script-opts=x=1,ui-scale=2", "--sub-pos=90"]))?.settings
+    assert names(given, "ui-accent") && names(given, "ui-scale") && names(given, "sub-pos") && !names(given, "ui-style")
+}
+
+priv fn argv(args: Vec<str>) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for a in args {
+        let b = std.bytes.Bytes.new()
+        b.push_str(a)
+        out.push(move b)
+    }
+    out
+}
+
+test "options and files" {
+    let a = parse(argv(["--fs", "--no-audio", "--title=a=b", "--sub-file=", "x.mkv", "-", "--", "--odd.mkv"]))?
+    assert a.settings.len() == 4 && a.files.len() == 3
+    assert a.settings[0].name == "fs" && a.settings[0].value.to_str()? == "yes" && a.settings[0].bare && !a.settings[1].bare
+    assert a.settings[1].name == "audio" && a.settings[1].value.to_str()? == "no"
+    assert a.settings[2].name == "title" && a.settings[2].value.to_str()? == "a=b"
+    assert a.settings[3].name == "sub-file" && a.settings[3].value.to_str()? == ""
+    assert a.files[1].path.to_str()? == "-" && a.files[2].path.to_str()? == "--odd.mkv"
+}
+
+test "file names fit a pattern as on Windows" {
+    assert fits("Film 1.MKV", "*.mkv") && fits("a.b.mkv", "a*.mkv") && fits("README", "*.*") && fits("ab", "?b")
+    assert !fits("a.mkv.part", "*.mkv") && !fits("b", "?b") && !fits("a", "") && fits("xaxab", "*ab") && fits("*x", "*x")
+}
+
+test "a file name keeps bytes that are not UTF-8" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_byte(255)
+    let files: Vec<std.bytes.Bytes> = []
+    files.push(move raw)
+    let a = parse(files)?
+    assert a.files[0].path.len() == 1 && a.files[0].path.byte(0) == 255
+}
+
+test "bad arguments are refused" {
+    for bad in ["-fs", "--=x", "--no-", "--playlist"] {
+        assert (try { parse(argv([bad.clone()]))?; false } catch { BadArg { .. } => true })
+    }
+}

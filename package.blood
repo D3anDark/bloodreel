@@ -1,0 +1,10 @@
+Package {
+    name: "blood_mpv"
+    entry: "app.main"
+    ffi: Ffi {
+        symbols: ["mpv_*", "malloc", "free", "NSApplication", "sharedApplication", "run"]
+        linux: Link { libs: ["mpv"] }
+        macos: Link { libs: ["mpv"], frameworks: ["AppKit"] }
+        windows: Link { libs: ["mpv"] }
+    }
+}

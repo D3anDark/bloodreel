@@ -1,0 +1,1388 @@
+namespace osc
+
+// The on-screen controller as pure functions: state in, ASS events or a hit target out.
+// `State` holds OSD pixels as mpv reports them; layout and drawing use units, so controls
+// keep one size on screen whatever the window is.
+
+@derive(Copy, Eq)
+pub enum Target { None, Bar, Seek, Play, Previous, Next, Mute, Volume, Audio, Sub, Look, Fullscreen, Panel, Row(u64), Pick(u64, u64) }
+
+/// A line of a track menu. `id` is mpv's track number as text, or "no".
+pub struct Track { id: str, title: str, lang: str, selected: bool }
+
+pub struct Chapter { time: f64, title: str }
+
+/// A color in ASS's blue-green-red order.
+pub struct Ink { color: str, opacity: f64 = 1.0 }
+
+/// The controller's own settings: the `ui-` entries of mpv's `script-opts`. The defaults are
+/// the default style; `style` has the others.
+pub struct Theme {
+    accent: Ink = Ink { color: "4A38F0" }
+    text: Ink = Ink { color: "FFFFFF" }
+    /// Behind a menu, and behind the bar and the title.
+    panel: Ink = Ink { color: "201C1C", opacity: 0.961 }
+    shade: Ink = Ink { color: "000000", opacity: 0.8 }
+    scale: f64 = 1.0
+    /// 0 makes every corner square, 1 is the drawn shape.
+    round: f64 = 1.0
+    /// Thickness of the seek line.
+    line: f64 = 4.0
+    /// 2 puts the seek line above the buttons, 1 between them where there is room.
+    rows: f64 = 2.0
+    /// "" is mpv's `osd-font`.
+    font: str = ""
+    /// Solid surfaces with raised and sunken edges, as in Windows 95.
+    bevel: bool = false
+    /// Seconds.
+    hide_delay: f64 = 1.5
+    fade: f64 = 0.22
+    /// "auto", "always" or "never".
+    visibility: str = "auto"
+    hidden: Vec<Target> = []
+}
+
+pub struct State {
+    w: f64 = 0.0
+    h: f64 = 0.0
+    hidpi: f64 = 1.0
+    /// Pointer, negative while it is outside the window.
+    x: f64 = -1.0
+    y: f64 = -1.0
+    /// Opacity of the whole controller, 0 to 1.
+    fade: f64 = 0.0
+    press: Target = Target.None
+    /// `Audio`, `Sub`, `Look`, or `None` while no menu is open.
+    menu: Target = Target.None
+    scroll: u64 = 0
+    paused: bool = false
+    muted: bool = false
+    fullscreen: bool = false
+    /// Playback waits for the cache, `filled` percent of it is there.
+    buffering: bool = false
+    filled: f64 = 0.0
+    time: f64 = 0.0
+    duration: f64 = 0.0
+    /// Playback time up to which the stream is loaded.
+    cached: f64 = 0.0
+    volume: f64 = 100.0
+    title: str = ""
+    playlist_at: f64 = 0.0
+    playlist_len: f64 = 0.0
+    playlist_loops: bool = false
+    audio: Vec<Track> = []
+    sub: Vec<Track> = []
+    sub_shown: bool = true
+    chapters: Vec<Chapter> = []
+    theme: Theme = Theme {}
+    /// The values of `LOOK` now, and those that a reset brings back.
+    look: Vec<str> = []
+    base: Vec<str> = []
+    /// Keys for the hints, in the order of `KEYS`.
+    keys: Vec<str> = []
+    /// There is a look.conf to open.
+    editable: bool = false
+    /// Fonts fill the same size differently: this factor, from `letter`, evens them out.
+    letter: f64 = 1.0
+    /// `osd-font`.
+    font: str = ""
+}
+
+@derive(Copy)
+pub struct Rect { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+
+@derive(Copy)
+pub struct Spot { target: Target, r: Rect }
+
+/// Everything here is in units.
+pub struct Layout {
+    w: f64
+    h: f64
+    /// OSD pixels per unit.
+    scale: f64
+    /// Hit areas, the first match wins. Controls that do not fit are absent.
+    spots: Vec<Spot>
+    /// Room for the time and the chapter name.
+    time: Rect
+    /// Upper edge of the bar's controls; hints and menus stand on it.
+    top: f64
+    panel: Rect
+    /// Menu rows on screen: the first one and how many.
+    first: u64
+    rows: u64
+}
+
+const MARGIN: f64 = 24.0
+const BUTTON: f64 = 40.0
+/// Distance from a button's edge to its icon: icons line up with the seek line's ends.
+const INSET: f64 = 12.0
+const ROW: f64 = 36.0
+const HEADER: f64 = 38.0
+const PAD: f64 = 6.0
+/// Between the edge of a button's area and the raised button in it.
+const GAP: f64 = 2.0
+/// From one block of the beveled seek line to the next.
+const BLOCK: f64 = 10.0
+const TEXT: f64 = 20.0
+const SMALL: f64 = 18.0
+
+/// What the Appearance menu changes: mpv options, then settings of our own.
+pub const LOOK: [str; 11] = [
+    "sub-scale", "sub-color", "sub-back-color", "sub-border-style", "sub-outline-size", "sub-shadow-offset", "sub-bold"
+    "sub-ass-override", "ui-accent", "ui-scale", "ui-style"
+]
+/// Places in `LOOK`.
+const SCALE: u64 = 0
+const COLOR: u64 = 1
+const BACK: u64 = 2
+const BORDER: u64 = 3
+const OUTLINE: u64 = 4
+const SHADOW: u64 = 5
+const BOLD: u64 = 6
+const OVERRIDE: u64 = 7
+pub const ACCENT: u64 = 8
+const SIZE: u64 = 9
+const STYLE: u64 = 10
+
+/// Lines of the Appearance menu: a label, how many choices, and the width of one.
+const LINES: [(str, u64, f64); 10] = [
+    ("", 5, 65.6), ("Size", 3, 60.0), ("Color", 5, 32.0)
+    ("Subtitles", 0, 0.0), ("Size", 2, 36.0), ("Color", 5, 32.0), ("Background", 3, 60.0), ("Weight", 2, 76.0)
+    ("Reset to defaults", 1, 328.0), ("More settings in look.conf", 1, 328.0)
+]
+const UI_STYLE: u64 = 0
+const UI_SIZE: u64 = 1
+const UI_COLOR: u64 = 2
+const HEADING: u64 = 3
+const SUB_SIZE: u64 = 4
+const SUB_COLOR: u64 = 5
+const SUB_BACK: u64 = 6
+const SUB_WEIGHT: u64 = 7
+pub const RESET: u64 = 8
+/// Opens the file.
+pub const MORE: u64 = 9
+/// Room for the number between minus and plus.
+const NUMBER: f64 = 52.0
+
+const SUB_COLORS: [str; 5] = ["FFFFFF", "FFE066", "7CE38B", "7CD4FF", "FFB067"]
+const UI_COLORS: [str; 5] = ["F0384A", "FF8A1F", "2FBF71", "3B82F6", "9B6BFF"]
+/// Names on screen; `ui-style` takes them in lower case.
+const STYLES: [str; 5] = ["Default", "Compact", "Minimal", "Cozy", "Retro"]
+const UI_SIZES: [(str, str); 3] = [("Small", "0.85"), ("Normal", "1"), ("Large", "1.25")]
+
+/// The key shown for a command, and the one to prefer when several are bound to it. A
+/// number at a command's end is left out.
+const KEYS: [(Target, str, str); 9] = [
+    (Target.Play, "cycle pause", "SPACE"), (Target.Previous, "playlist-prev", "<"), (Target.Next, "playlist-next", ">")
+    (Target.Mute, "cycle mute", "m"), (Target.Volume, "add volume -", "9"), (Target.Volume, "add volume ", "0")
+    (Target.Audio, "cycle audio", "SHARP"), (Target.Sub, "cycle sub", "j"), (Target.Fullscreen, "cycle fullscreen", "f")
+]
+
+pub fn Rect.has(r: Rect, x: f64, y: f64) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Where `x` falls along the rectangle, 0 to 1.
+pub fn Rect.fraction(r: Rect, x: f64) -> f64 {
+    if r.w <= 0.0 { return 0.0 }
+    std.f64.clamp((x - r.x) / r.w, 0.0, 1.0)
+}
+
+pub fn Layout.find(l: Layout, target: Target) -> Rect {
+    for spot in l.spots {
+        if spot.target == target { return spot.r }
+    }
+    Rect {}
+}
+
+pub fn State.layout(s: State) -> Layout {
+    // A window too small for the controls shrinks them all instead of losing the essential ones.
+    let wanted = std.f64.max(s.hidpi, s.h / 900.0) * s.theme.scale
+    let fitting = std.f64.max(std.f64.min(wanted, std.f64.min(s.w / 430.0, s.h / 230.0)), 0.001)
+    let h = std.f64.max((s.h / fitting).round(), 1.0)
+    let scale = std.f64.max(s.h / h, 0.001)
+    let w = s.w / scale
+    let row = h - 48.0
+    let spots: Vec<Spot> = []
+
+    let right = w - INSET
+    let corner: Vec<Spot> = []
+    for b in [(Target.Fullscreen, true), (Target.Look, true), (Target.Sub, s.sub.len() > 1), (Target.Audio, s.audio.len() > 1)] {
+        if b.1 && !s.hides(b.0) {
+            right -= BUTTON
+            corner.push(Spot { target: b.0, r: Rect { x: right, y: row, w: BUTTON, h: BUTTON } })
+        }
+    }
+    // Room for the time: in one row as much as it can need, so that the seek line stands still.
+    let time_w: f64 = 150.0
+    let single = false
+    if s.theme.rows == 1.0 {
+        time_w = width("${clock(s.duration)} / ${clock(s.duration)}", TEXT) + 24.0
+        single = right - INSET - 2.0 * BUTTON - time_w >= 200.0
+    }
+    let top = if single { row - 2.0 } else { row - 26.0 }
+
+    let panel = Rect {}
+    let first: u64 = 0
+    let rows: u64 = 0
+    let entries = s.lines()
+    if entries > 0 {
+        let bottom = top - 8.0
+        rows = std.f64.clamp((bottom - HEADER - 2.0 * PAD) / ROW, 1.0, 10.0).to_u64()
+        if rows > entries { rows = entries }
+        first = if s.scroll > entries - rows { entries - rows } else { s.scroll }
+        let high = HEADER + rows.to_f64() * ROW + PAD
+        let wide: f64 = if s.menu == Target.Look { 340.0 } else { 300.0 }
+        panel = Rect { x: w - INSET - wide, y: bottom - high, w: wide, h: high }
+        for i in 0..rows {
+            let y = panel.y + HEADER + i.to_f64() * ROW
+            let line = Rect { x: panel.x + PAD, y, w: panel.w - 2.0 * PAD, h: ROW }
+            if s.menu != Target.Look {
+                spots.push(Spot { target: Target.Row(first + i), r: line })
+                continue
+            }
+            let at = first + i
+            let n = LINES[at].1
+            let wide = LINES[at].2
+            let end = line.x + line.w - (if at == UI_STYLE || at >= RESET { 0.0 } else { 4.0 })
+            for j in 0..n {
+                let x = end - (n - j).to_f64() * wide - (if at == SUB_SIZE && j == 0 { NUMBER } else { 0.0 })
+                spots.push(Spot { target: Target.Pick(at, j), r: Rect { x, w: wide, ..line } })
+            }
+        }
+        spots.push(Spot { target: Target.Panel, r: panel })
+    }
+
+    for spot in corner { spots.push(spot) }
+    let x = INSET
+    let room = right - x - 2.0 * BUTTON - time_w - (if single { 200.0 } else { 0.0 })
+    let playlist = s.playlist_len > 1.0 && room >= 2.0 * BUTTON
+    if playlist { room -= 2.0 * BUTTON }
+    for b in [(Target.Play, true), (Target.Previous, playlist), (Target.Next, playlist), (Target.Mute, true)] {
+        if b.1 && !s.hides(b.0) {
+            spots.push(Spot { target: b.0, r: Rect { x, y: row, w: BUTTON, h: BUTTON } })
+            x += BUTTON
+        }
+    }
+    if room >= 90.0 && !s.hides(Target.Volume) {
+        spots.push(Spot { target: Target.Volume, r: Rect { x: x + 4.0, y: row, w: 76.0, h: BUTTON } })
+        x += 80.0
+    }
+    let time = Rect { x: x + INSET, y: row, w: std.f64.max(right - x - INSET - 8.0, 0.0), h: BUTTON }
+    // The line ends where the icons do, or where the edges of raised buttons do.
+    let margin = if s.theme.bevel { INSET + GAP } else { MARGIN }
+    let seek = Rect { x: margin, y: top, w: std.f64.max(w - 2.0 * margin, 0.0), h: 26.0 }
+    if single {
+        time.w = time_w
+        seek = Rect { x: time.x + time_w, w: right - INSET - time.x - time_w, ..time }
+    }
+    spots.push(Spot { target: Target.Seek, r: seek })
+    spots.push(Spot { target: Target.Bar, r: Rect { x: 0.0, y: top - 4.0, w, h: h - top + 4.0 } })
+    Layout { w, h, scale, spots, time, top, panel, first, rows }
+}
+
+/// The control under the pointer; `Bar` is the bar's empty space.
+pub fn State.hit(s: State) -> Target {
+    let l = s.layout()
+    for spot in l.spots {
+        if spot.r.has(s.x / l.scale, s.y / l.scale) { return spot.target }
+    }
+    Target.None
+}
+
+/// Where the pointer falls along a control, 0 to 1.
+pub fn State.fraction(s: State, target: Target) -> f64 {
+    let l = s.layout()
+    l.find(target).fraction(s.x / l.scale)
+}
+
+fn State.hides(s: State, target: Target) -> bool {
+    for t in s.theme.hidden {
+        if t == target { return true }
+    }
+    false
+}
+
+/// False for a button that has nowhere to go.
+pub fn State.enabled(s: State, target: Target) -> bool {
+    match target {
+        .Previous => s.playlist_loops || s.playlist_at > 1.0
+        .Next => s.playlist_loops || s.playlist_at < s.playlist_len
+        .Pick(SUB_SIZE, i) => if i == 0 { s.sub_scale() > 0.5 } else { s.sub_scale() < 3.0 }
+        .Pick(RESET, _) => {
+            // Choosing the default style by name is no change either.
+            let now = s.look.clone()
+            if s.value(STYLE) == "default" { now[STYLE] = s.base[STYLE].clone() }
+            now != s.base
+        }
+        .Pick(MORE, _) => s.editable
+        _ => true
+    }
+}
+
+/// How many lines the open menu has, 0 without one.
+pub fn State.lines(s: State) -> u64 {
+    match s.menu {
+        .Audio => s.audio.len()
+        .Sub => s.sub.len()
+        .Look => LINES.len()
+        _ => 0
+    }
+}
+
+fn State.value(s: State, i: u64) -> str { if i < s.look.len() { s.look[i].clone() } else { "" } }
+
+/// mpv before 0.39 has no border style: it draws a box as soon as the color of one shows.
+fn State.old(s: State) -> bool { s.value(BORDER) == "" }
+
+fn State.sub_scale(s: State) -> f64 { number(s.value(SCALE)) }
+
+/// A size as text; 1 when none is set.
+priv fn number(v: str) -> f64 { try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => 1.0 } }
+
+/// Whether a choice of the Appearance menu is the one in effect. A value set elsewhere may
+/// match none.
+fn State.picked(s: State, line: u64, i: u64) -> bool {
+    match line {
+        SUB_COLOR => s.value(COLOR) == "#FF${SUB_COLORS[i]}"
+        SUB_BACK => if i > 0 {
+            (s.old() || s.value(BORDER) == "background-box") && s.value(BACK) == (if i == 1 { "#99000000" } else { "#FF000000" })
+        } else if s.old() { s.value(BACK).starts_with("#00") } else { s.value(BORDER) == "outline-and-shadow" }
+        SUB_WEIGHT => s.value(BOLD) == (if i == 0 { "no" } else { "yes" })
+        UI_STYLE => std.text.lower(STYLES[i]) == (if s.value(STYLE) == "" { "default" } else { s.value(STYLE) })
+        UI_SIZE => number(UI_SIZES[i].1) == number(s.value(SIZE))
+        UI_COLOR => s.theme.accent.color == bgr(UI_COLORS[i])
+        _ => false
+    }
+}
+
+/// What a choice sets: places in `LOOK` and their new values, "" for the style's own. Subtitles
+/// that bring a style of their own keep it until the user picks one here, which `force` then
+/// puts over theirs.
+pub fn State.pick(s: State, line: u64, i: u64) -> Vec<(u64, str)> {
+    let force = (OVERRIDE, "force")
+    match line {
+        SUB_SIZE => {
+            let step: f64 = if i == 0 { -1.0 } else { 1.0 }
+            [(SCALE, std.text.fmt_f64_fixed(std.f64.clamp((s.sub_scale() * 10.0).round() + step, 5.0, 30.0) / 10.0, 1))]
+        }
+        SUB_COLOR => [(COLOR, SUB_COLORS[i].clone()), force]
+        SUB_BACK => if i > 0 {
+            [(BACK, if i == 1 { "99000000" } else { "FF000000" }), (BORDER, if s.old() { "" } else { "background-box" }), (OUTLINE, "0"), (SHADOW, "4"), force]
+        } else if s.old() {
+            [(BACK, "00000000"), (BORDER, ""), (OUTLINE, "1.65"), (SHADOW, "0"), force]
+        } else {
+            [(BACK, "AF000000"), (BORDER, "outline-and-shadow"), (OUTLINE, "1.65"), (SHADOW, "0"), force]
+        }
+        SUB_WEIGHT => [(BOLD, if i == 0 { "no" } else { "yes" }), force]
+        // A style comes with its color, but the size stays as chosen.
+        UI_STYLE => [(STYLE, std.text.lower(STYLES[i])), (ACCENT, "")]
+        UI_SIZE => [(SIZE, UI_SIZES[i].1.clone())]
+        UI_COLOR => [(ACCENT, UI_COLORS[i].clone())]
+        _ => []
+    }
+}
+
+/// The tracks a menu lists; none for any other target.
+pub fn State.entries(s: State, menu: Target) -> Vec<Track> {
+    match menu {
+        .Audio => s.audio.clone()
+        .Sub => s.sub.clone()
+        _ => []
+    }
+}
+
+/// The menu line in effect. Hidden subtitles count as off.
+pub fn State.current(s: State, menu: Target) -> Option<u64> {
+    let entries = s.entries(menu)
+    if menu == Target.Sub && !s.sub_shown && entries.len() > 0 { return .Some(0) }
+    for i in 0..entries.len() {
+        if entries[i].selected { return .Some(i) }
+    }
+    .None
+}
+
+/// How far subtitles must move up to clear the controller, in percent of the window's height.
+/// Quarters are exact in binary: moving back leaves no rounding error behind.
+pub fn State.lift(s: State) -> f64 {
+    if (s.current(Target.Sub) ?? 0) == 0 { return 0.0 }
+    let l = s.layout()
+    // A hint over the bar takes 46 units. Subtitles already keep 3.5% or so.
+    (((l.h - l.top + 46.0) / l.h * 100.0 - 3.5) * s.fade * 4.0).round() / 4.0
+}
+
+/// The font of the controls.
+pub fn State.face(s: State) -> str {
+    if s.theme.font == "" { s.font.clone() } else { s.theme.font.clone() }
+}
+
+/// ASS events for the whole controller, "" when nothing is on screen.
+pub fn State.draw(s: State) -> str {
+    let l = s.layout()
+    let c = Canvas { fade: std.f64.clamp(s.fade, 0.0, 1.0), ink: s.theme.text.clone(), theme: s.theme.clone(), font: s.face(), letter: s.letter, pixel: 1.0 / l.scale, halo: !s.theme.bevel }
+    if c.fade > 0.0 {
+        s.bar(l, mut c)
+        if l.rows > 0 { s.panel(l, mut c) }
+    }
+    if s.buffering {
+        c.fade = 1.0
+        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 120.0, y: l.h / 2.0 - 32.0, w: 240.0, h: 64.0 }, true, s.theme.panel, 0.0) }
+        c.text(l.w / 2.0, l.h / 2.0, 5, 28.0, 1.0, "", "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%")
+    }
+    c.out
+}
+
+priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
+    let x = s.x / l.scale
+    let over = if s.press == Target.None { s.hit() } else { s.press }
+    let row = l.time.y
+    let mid = row + BUTTON / 2.0
+
+    let ink = s.theme.text.clone()
+    let accent = s.theme.accent.clone()
+    let bevel = s.theme.bevel
+    if bevel {
+        // Its other three edges are outside the window.
+        c.box(Rect { x: -9.0, y: l.top - 4.0, w: l.w + 18.0, h: l.h - l.top + 13.0 }, true, s.theme.panel, 0.0)
+        let field = Rect { x: l.time.x - 7.0, y: row + 6.0, w: l.time.w + 7.0, h: BUTTON - 12.0 }
+        if field.w > 40.0 { c.box(field, false, s.theme.panel, 0.0) }
+    } else {
+        c.scrim(Rect { x: 0.0, y: l.top - 10.0, w: l.w, h: l.h - l.top + 10.0 }, s.theme.shade)
+    }
+    if s.fullscreen && s.title != "" {
+        if bevel {
+            c.box(Rect { x: -9.0, y: -9.0, w: l.w + 18.0, h: 45.0 }, true, s.theme.panel, 0.0)
+            c.caption(Rect { x: 3.0, y: 3.0, w: l.w - 6.0, h: 28.0 }, fit(s.title, TEXT, l.w - 30.0))
+        } else {
+            c.scrim(Rect { x: 0.0, y: 0.0, w: l.w, h: 60.0 }, s.theme.shade)
+            c.text(MARGIN, 34.0, 4, 26.0, 1.0, "", fit(s.title, 26.0, l.w - 2.0 * MARGIN))
+        }
+    }
+
+    for spot in l.spots {
+        let r = spot.r
+        let hot = spot.target == over
+        let enabled = s.enabled(spot.target)
+        let down = enabled && (s.press == spot.target || spot.target == s.menu)
+        // A raised button takes its icon along when it goes down.
+        let sink: f64 = if bevel && down { 1.0 } else { 0.0 }
+        let cx = r.x + r.w / 2.0 + sink
+        let mid = mid + sink
+        let d = c.path()
+        match spot.target {
+            .Play => icon_play(mut d, cx, mid, s.paused)
+            .Previous => icon_skip(mut d, cx, mid, -1.0)
+            .Next => icon_skip(mut d, cx, mid, 1.0)
+            .Mute => icon_speaker(mut d, cx, mid, if s.muted { 0.0 } else { s.volume })
+            .Audio => icon_audio(mut d, cx, mid)
+            .Sub => icon_subtitles(mut d, cx, mid, (s.current(Target.Sub) ?? 0) > 0)
+            .Look => icon_gear(mut d, cx, mid)
+            .Fullscreen => icon_fullscreen(mut d, cx, mid, s.fullscreen)
+            _ => continue
+        }
+        if bevel {
+            c.box(inset(r, GAP), !down, s.theme.panel, if hot && enabled { 0.35 } else { 0.0 })
+            if !enabled { c.shape(d, gray(), 1.0, c.embossed()); continue }
+        } else if enabled && (hot || spot.target == s.menu) {
+            let back = c.path()
+            dot(mut back, cx, mid, BUTTON / 2.0 - 1.0)
+            c.shape(back, ink, if s.press == spot.target { 0.28 } else { 0.16 }, "")
+        }
+        c.shape(d, ink, if !enabled { 0.35 } else if hot { 1.0 } else { 0.92 }, "")
+    }
+
+    let seek = l.find(Target.Seek)
+    let shown = if s.press == Target.Seek { seek.fraction(x) * s.duration } else { s.time }
+    let at: f64 = if s.duration > 0.0 { std.f64.clamp(shown / s.duration, 0.0, 1.0) } else { 0.0 }
+    let hot = over == Target.Seek && s.duration > 0.0
+    let thick = s.theme.line + (if hot { 2.0 } else { 0.0 })
+    let level = if l.top < row - 20.0 { row - 12.0 } else { mid }
+    let line = Rect { x: seek.x, y: level - thick / 2.0, w: seek.w, h: thick }
+    let parts = s.parts(line.w)
+    if bevel {
+        s.groove(Rect { x: seek.x, y: level - s.theme.line / 2.0 - 3.0, w: seek.w, h: s.theme.line + 6.0 }, parts, at, mut c)
+        if s.duration > 0.0 { c.box(Rect { x: seek.x + half((seek.w - 11.0) * at), y: level - 12.0, w: 11.0, h: 24.0 }, true, s.theme.panel, if hot { 0.35 } else { 0.0 }) }
+    } else {
+        c.shape(c.progress(line, parts, 1.0), ink, 0.28, "")
+    }
+    if s.duration > 0.0 && !bevel {
+        c.shape(c.progress(line, parts, std.f64.clamp(s.cached / s.duration, 0.0, 1.0)), ink, 0.3, "")
+        c.shape(c.progress(line, parts, at), accent, 1.0, "")
+        let knob = c.path()
+        dot(mut knob, line.x + half(line.w * at), level, thick / 2.0 + (if hot { 5.0 } else { 4.0 }))
+        c.shape(knob, accent, 1.0, "")
+    }
+
+    let volume = l.find(Target.Volume)
+    if volume.w > 0.0 {
+        let track = Rect { x: volume.x, y: mid - 2.0, w: volume.w, h: 4.0 }
+        let level: f64 = if s.muted { 0.0 } else { std.f64.clamp(s.volume / 100.0, 0.0, 1.0) }
+        if bevel {
+            c.box(track, false, s.theme.panel, 0.0)
+            c.box(Rect { x: track.x + (track.w - 11.0) * level, y: mid - 11.0, w: 11.0, h: 22.0 }, true, s.theme.panel, if over == Target.Volume { 0.35 } else { 0.0 })
+        } else {
+            c.shape(c.progress(track, [(0.0, 1.0)], 1.0), ink, 0.28, "")
+            c.shape(c.progress(track, [(0.0, 1.0)], level), ink, 1.0, "")
+            let knob = c.path()
+            dot(mut knob, track.x + track.w * level, mid, if over == Target.Volume { 7.0 } else { 5.0 })
+            c.shape(knob, ink, 1.0, "")
+        }
+    }
+
+    let time = clock(shown)
+    let total = if s.duration > 0.0 { " / ${clock(s.duration)}" } else { "" }
+    let name = ""
+    let room = l.time.w - width(time, TEXT) - width(total, TEXT) - 24.0
+    if s.chapter_at(shown) is .Some(i) && room >= 60.0 { name = "      ${fit(s.chapters[i].title, TEXT, room)}" }
+    c.text(l.time.x, mid, 4, TEXT, 1.0, "", "\u{200E}$time${c.tint(0.65)}$total$name")
+
+    if s.menu != Target.None { return }
+    if hot {
+        let t = seek.fraction(x) * s.duration
+        let title = if s.chapter_at(t) is .Some(i) { fit(s.chapters[i].title, SMALL, l.w - 4.0 * MARGIN) } else { "" }
+        if bevel { return c.tip(l, x, clock(t), if title == "" { "" } else { "   $title" }) }
+        let reach = MARGIN + std.f64.max(width(title, SMALL), 60.0) / 2.0
+        let mark = std.f64.clamp(x, std.f64.min(reach, l.w / 2.0), std.f64.max(l.w - reach, l.w / 2.0))
+        c.text(mark, l.top, 2, 24.0, 1.0, "\\b1", clock(t))
+        if title != "" { c.text(mark, l.top - 24.0, 2, SMALL, 0.8, "", title) }
+        return
+    }
+    let hint = s.hint(over)
+    if hint.0 != "" && s.enabled(over) {
+        let r = l.find(over)
+        if bevel { return c.tip(l, r.x + r.w / 2.0, hint.0, if hint.1 == "" { "" } else { "   ${escape(hint.1)}" }) }
+        let left = r.x < l.w / 2.0
+        let edge = if left { std.f64.max(r.x + INSET, MARGIN) } else { std.f64.min(r.x + r.w - INSET, l.w - MARGIN) }
+        let key = if hint.1 == "" { "" } else { "${c.tint(0.65)}   ${escape(hint.1)}" }
+        c.text(edge, l.top - 2.0, if left { 1 } else { 3 }, SMALL, 1.0, "", "${hint.0}$key")
+    }
+}
+
+/// The seek line as Windows 95 shows progress: blocks in a sunken groove, and a tick under it
+/// at every chapter. The blocks stay the same between two steps, so libass draws them once.
+priv fn State.groove(s: State, r: Rect, parts: Vec<(f64, f64)>, at: f64, mut c: Canvas) {
+    let inner = inset(r, 3.0)
+    c.box(r, false, s.theme.panel, 0.0)
+    if s.duration > 0.0 {
+        let cached = c.path()
+        rect(mut cached, Rect { w: inner.w * std.f64.clamp(s.cached / s.duration, 0.0, 1.0), ..inner }, 0.0)
+        c.shape(cached, white(), 0.5, "")
+    }
+    let blocks = c.path()
+    for i in 0..(inner.w * at / BLOCK).to_u64() { rect(mut blocks, Rect { x: inner.x + i.to_f64() * BLOCK, w: BLOCK - 2.0, ..inner }, 0.0) }
+    c.shape(blocks, s.theme.accent, 1.0, "")
+    let ticks = c.path()
+    for p in parts {
+        if p.0 > 0.0 { rect(mut ticks, Rect { x: c.snap(r.x + r.w * p.0), y: r.y + r.h + 1.0, w: c.pixel, h: 4.0 }, 0.0) }
+    }
+    c.shape(ticks, s.theme.text, 1.0, "")
+}
+
+/// What a control does and its key.
+priv fn State.hint(s: State, target: Target) -> (str, str) {
+    let what = match target {
+        .Play => if s.paused { "Play" } else { "Pause" }
+        .Previous => "Previous file"
+        .Next => "Next file"
+        .Mute => if s.muted { "Unmute" } else { "Mute" }
+        .Volume => "Volume ${s.volume.round().to_u64()}%"
+        .Audio => "Audio track"
+        .Sub => "Subtitles"
+        .Look => "Appearance"
+        .Fullscreen => if s.fullscreen { "Leave full screen" } else { "Full screen" }
+        _ => ""
+    }
+    let key = ""
+    for i in 0..s.keys.len() {
+        if KEYS[i].0 != target || s.keys[i] == "" { continue }
+        if key != "" { key.push(" / ") }
+        key.push(s.keys[i])
+    }
+    (what, key)
+}
+
+priv fn State.panel(s: State, l: Layout, mut c: Canvas) {
+    let p = l.panel
+    let title = match s.menu {
+        .Sub => "Subtitles"
+        .Audio => "Audio track"
+        // The section that the first line on screen belongs to.
+        _ => if l.first > HEADING { "Subtitles" } else { "Controls" }
+    }
+    if s.theme.bevel {
+        c.box(p, true, s.theme.panel, 0.0)
+        c.caption(Rect { x: p.x + 4.0, y: p.y + 4.0, w: p.w - 8.0, h: HEADER - 10.0 }, title)
+    } else {
+        let d = c.path()
+        rect(mut d, p, 14.0)
+        c.shape(d, Ink { color: "000000" }, 0.5, "\\blur14")
+        c.shape(d, s.theme.panel, 1.0, "")
+        c.halo = s.theme.panel.opacity < 0.7
+        c.text(p.x + 18.0, p.y + HEADER / 2.0 + 2.0, 4, SMALL, 0.65, "", title)
+    }
+    if s.menu == Target.Look { s.look_lines(l, mut c) } else { s.track_lines(l, mut c) }
+    let entries = s.lines()
+    if l.rows < entries {
+        let all = entries.to_f64()
+        let high = l.rows.to_f64() * ROW
+        let bar = c.path()
+        rect(mut bar, Rect { x: p.x + p.w - 6.0, y: p.y + HEADER + high * l.first.to_f64() / all, w: 3.0, h: high * l.rows.to_f64() / all }, 1.5)
+        c.shape(bar, s.theme.text, 0.4, "")
+    }
+    c.halo = !s.theme.bevel
+}
+
+priv fn State.track_lines(s: State, l: Layout, mut c: Canvas) {
+    let entries = s.entries(s.menu)
+    let over = s.hit()
+    let current = s.current(s.menu)
+    let lit = on(s.theme.accent)
+    for spot in l.spots {
+        if spot.target is .Row(i) {
+            let r = spot.r
+            let mid = r.y + r.h / 2.0
+            let hot = spot.target == over
+            if hot && s.theme.bevel {
+                let bar = c.path()
+                rect(mut bar, r, 0.0)
+                c.shape(bar, s.theme.accent, 1.0, "")
+                c.ink = lit.clone()
+            } else if hot {
+                c.plate(r, 8.0, if s.press == over { 0.2 } else { 0.1 })
+            }
+            let on = if current is .Some(n) { n == i } else { false }
+            if on {
+                let check = c.path()
+                polygon(mut check, r.x + 20.0, mid, 0.7, [-6.0, 0.4, -4.6, -1.0, -2.0, 1.6, 4.6, -5.0, 6.0, -3.6, -2.0, 4.4])
+                c.shape(check, if !s.theme.bevel { s.theme.accent } else if hot { lit } else { s.theme.text }, 1.0, "")
+            }
+            let lang = fit(entries[i].lang, SMALL, 70.0)
+            let room = r.w - 40.0 - 16.0 - (if lang == "" { 0.0 } else { width(lang, SMALL) + 12.0 })
+            c.text(r.x + 40.0, mid, 4, TEXT, if on { 1.0 } else { 0.85 }, "", fit(entries[i].title, TEXT, room))
+            if lang != "" { c.text(r.x + r.w - 16.0, mid, 6, SMALL, 0.65, "", lang) }
+            c.ink = s.theme.text.clone()
+        }
+    }
+}
+
+/// Changes show at once: in the subtitles above the bar, or in the controller itself.
+priv fn State.look_lines(s: State, l: Layout, mut c: Canvas) {
+    let left = l.panel.x + 18.0
+    for n in l.first..l.first + l.rows {
+        let mid = l.panel.y + HEADER + (n - l.first).to_f64() * ROW + ROW / 2.0
+        match n {
+            HEADING => {
+                c.text(left, mid + 2.0, 4, SMALL, 0.65, "", LINES[n].0)
+                let from = left + width(LINES[n].0, SMALL) + 8.0
+                if s.theme.bevel { c.box(Rect { x: from, y: mid + 1.0, w: l.panel.x + l.panel.w - 10.0 - from, h: 2.0 * c.edge() }, false, s.theme.panel, 0.0) }
+            }
+            RESET | MORE => ()
+            _ => c.text(left, mid, 4, TEXT, 0.85, "", LINES[n].0)
+        }
+    }
+    let over = s.hit()
+    for spot in l.spots {
+        if spot.target is .Pick(n, i) {
+            let r = spot.r
+            let x = r.x + r.w / 2.0
+            let mid = r.y + r.h / 2.0
+            let on = s.picked(n, i)
+            let enabled = s.enabled(spot.target)
+            let hot = spot.target == over && enabled
+            let glow: f64 = if !hot { 0.0 } else if s.press == over { 0.2 } else { 0.1 }
+            if s.theme.bevel {
+                s.push_choice(n, i, r, hot, mut c)
+                continue
+            }
+            match n {
+                SUB_SIZE => {
+                    c.plate(Rect { x: x - 14.0, y: mid - 14.0, w: 28.0, h: 28.0 }, 14.0, glow)
+                    s.push_step(i, r, mid, if enabled { 0.92 } else { 0.35 }, mut c)
+                }
+                SUB_COLOR | UI_COLOR => {
+                    let size: f64 = if hot { 9.5 } else { 8.0 }
+                    // Keeps a white dot visible on a white panel.
+                    let rim = c.path()
+                    dot(mut rim, x, mid, size + 1.0)
+                    c.shape(rim, s.theme.text, 0.3, "")
+                    let d = c.path()
+                    dot(mut d, x, mid, size)
+                    c.shape(d, Ink { color: bgr(if n == SUB_COLOR { SUB_COLORS[i] } else { UI_COLORS[i] }) }, 1.0, "")
+                    if on {
+                        let ring = c.path()
+                        dot(mut ring, x, mid, 13.0)
+                        hole(mut ring, Rect { x: x - 11.0, y: mid - 11.0, w: 22.0, h: 22.0 }, 11.0)
+                        c.shape(ring, s.theme.text, 0.92, "")
+                    }
+                }
+                RESET | MORE => {
+                    c.plate(r, 8.0, glow)
+                    c.text(left, mid, 4, TEXT, if enabled { 0.85 } else { 0.35 }, "", LINES[n].0)
+                }
+                _ => {
+                    c.plate(Rect { x: r.x + 1.0, y: mid - 14.0, w: r.w - 2.0, h: 28.0 }, 8.0, if on { 0.2 } else { glow })
+                    c.text(x, mid, 5, SMALL, if !enabled { 0.35 } else if on { 1.0 } else { 0.7 }, "", choice(n, i))
+                }
+            }
+        }
+    }
+}
+
+/// Minus, or plus with the size in front of it. Drawn, as fonts differ in the size of these signs.
+priv fn State.push_step(s: State, i: u64, r: Rect, mid: f64, alpha: f64, mut c: Canvas) {
+    let x = r.x + r.w / 2.0
+    let d = c.path()
+    rect(mut d, Rect { x: x - 6.0, y: mid - 1.0, w: 12.0, h: 2.0 }, 1.0)
+    if i == 1 {
+        rect(mut d, Rect { x: x - 1.0, y: mid - 6.0, w: 2.0, h: 5.0 }, 0.0)
+        rect(mut d, Rect { x: x - 1.0, y: mid + 1.0, w: 2.0, h: 5.0 }, 0.0)
+        c.text(r.x - NUMBER / 2.0, r.y + r.h / 2.0, 5, TEXT, 1.0, "", "${(s.sub_scale() * 100.0).round().to_u64()}%")
+    }
+    c.shape(d, s.theme.text, alpha, "")
+}
+
+/// What a button of the Appearance menu says.
+priv fn choice(line: u64, i: u64) -> str {
+    match line {
+        UI_STYLE => STYLES[i].clone()
+        UI_SIZE => UI_SIZES[i].0.clone()
+        SUB_BACK => ["None", "Soft", "Solid"][i].clone()
+        SUB_WEIGHT => ["Regular", "Bold"][i].clone()
+        _ => LINES[line].0.clone()
+    }
+}
+
+/// A choice as a push button that stays down while it is the one in effect, or a color in a
+/// sunken field.
+priv fn State.push_choice(s: State, line: u64, i: u64, r: Rect, hot: bool, mut c: Canvas) {
+    let on = s.picked(line, i)
+    let x = r.x + r.w / 2.0
+    let mid = r.y + r.h / 2.0
+    if line == SUB_COLOR || line == UI_COLOR {
+        if on || hot {
+            let frame = c.path()
+            rect(mut frame, Rect { x: x - 13.0, y: mid - 13.0, w: 26.0, h: 26.0 }, 0.0)
+            c.shape(frame, s.theme.text, if on { 1.0 } else { 0.3 }, "")
+            let gap = c.path()
+            rect(mut gap, Rect { x: x - 11.5, y: mid - 11.5, w: 23.0, h: 23.0 }, 0.0)
+            c.shape(gap, s.theme.panel, 1.0, "")
+        }
+        c.box(Rect { x: x - 10.0, y: mid - 10.0, w: 20.0, h: 20.0 }, false, Ink { color: bgr(if line == SUB_COLOR { SUB_COLORS[i] } else { UI_COLORS[i] }) }, 0.0)
+        return
+    }
+    let enabled = s.enabled(Target.Pick(line, i))
+    let down = on || (hot && s.press == Target.Pick(line, i))
+    let sink: f64 = if down { 1.0 } else { 0.0 }
+    c.box(Rect { x: r.x + 1.0, y: mid - 14.0, w: r.w - 2.0, h: 28.0 }, !down, s.theme.panel, if on { 0.5 } else if hot { 0.35 } else { 0.0 })
+    if line == SUB_SIZE {
+        s.push_step(i, r, mid + sink, if enabled { 1.0 } else { 0.35 }, mut c)
+        return
+    }
+    if !enabled { c.ink = gray() }
+    c.text(x + sink, mid + sink, 5, SMALL, 1.0, if enabled { "" } else { c.embossed() }, choice(line, i))
+    c.ink = s.theme.text.clone()
+}
+
+/// The seek line cut at the chapters, as fractions. One piece when a cut would leave a
+/// part too short to see on a line `w` units long.
+fn State.parts(s: State, w: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let from: f64 = 0.0
+    for c in s.chapters {
+        if c.time <= 0.0 || c.time >= s.duration { continue }
+        let to = c.time / s.duration
+        if (to - from) * w < 12.0 { return [(0.0, 1.0)] }
+        out.push((from, to))
+        from = to
+    }
+    out.push((from, 1.0))
+    out
+}
+
+fn State.chapter_at(s: State, time: f64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..s.chapters.len() {
+        if s.chapters[i].time <= time { found = .Some(i) }
+    }
+    found
+}
+
+/// `m:ss`, or `h:mm:ss` from one hour up.
+pub fn clock(seconds: f64) -> str {
+    let t = std.f64.max(seconds, 0.0).to_u64()
+    let out = ""
+    if t >= 3600 {
+        out.push("${t / 3600}:")
+        out.push_u64_pad_start(t / 60 % 60, 2, std.text.Char('0'))
+    } else {
+        out.push_u64(t / 60)
+    }
+    out.push(":")
+    out.push_u64_pad_start(t % 60, 2, std.text.Char('0'))
+    out
+}
+
+/// A ready-made look by its name in `ui-style`.
+priv fn style(name: str) -> Option<Theme> {
+    match name {
+        "" | "default" => .Some(Theme {})
+        // One row and smaller: covers half as much of the picture.
+        "compact" => .Some(Theme { rows: 1.0, scale: 0.85 })
+        // White only, a thin line, and no button that a key replaces well.
+        "minimal" => .Some(Theme {
+            accent: Ink { color: "FFFFFF" }, shade: Ink { color: "000000", opacity: 0.6 }, line: 2.0
+            hidden: [Target.Previous, Target.Next, Target.Mute, Target.Volume]
+        })
+        // Warm, soft and a little larger.
+        "cozy" => .Some(Theme {
+            accent: Ink { color: "5C9CF2" }, text: Ink { color: "DCEEFF" }, panel: Ink { color: "1E2834", opacity: 0.961 }
+            shade: Ink { color: "0A121E", opacity: 0.8 }, scale: 1.15, round: 1.6, line: 6.0, fade: 0.35
+        })
+        // Windows 95: gray, square, solid, and nothing fades.
+        "retro" => .Some(Theme {
+            accent: Ink { color: "800000" }, text: Ink { color: "000000" }, panel: Ink { color: "C0C0C0" }
+            shade: Ink { color: "C0C0C0", opacity: 0.9 }, round: 0.0, line: 10.0, font: "Arial"
+            fade: 0.0, bevel: true
+        })
+        _ => .None
+    }
+}
+
+/// The controller's settings out of mpv's `script-opts`, and what was wrong with them. A
+/// wrong value leaves the style's own.
+pub fn theme(opts: str) -> (Theme, Vec<str>) {
+    let t = style(script_opt(opts, "ui-style")) ?? Theme {}
+    let size: f64 = 1.0
+    let wrong: Vec<str> = []
+    for entry in std.text.split(opts, ",") {
+        if !entry.starts_with("ui-") { continue }
+        let name = look.before(entry, "=")
+        let v = look.after(entry, "=")
+        let ok = match name {
+            "ui-style" => style(v) is .Some(_)
+            "ui-accent" => read_ink(v, mut t.accent)
+            "ui-text" => read_ink(v, mut t.text)
+            "ui-panel" => read_ink(v, mut t.panel)
+            "ui-shade" => read_ink(v, mut t.shade)
+            "ui-scale" => read_number(v, 0.5, 3.0, mut size)
+            "ui-round" => read_number(v, 0.0, 2.0, mut t.round)
+            "ui-line" => read_number(v, 1.0, 12.0, mut t.line)
+            "ui-rows" => (v == "1" || v == "2") && read_number(v, 1.0, 2.0, mut t.rows)
+            // These would end the font's name inside an ASS event.
+            "ui-font" => if v.contains("\\") || v.contains("{") || v.contains("}") { false } else {
+                t.font = v.clone()
+                true
+            }
+            "ui-bevel" => if v != "yes" && v != "no" { false } else {
+                t.bevel = v == "yes"
+                true
+            }
+            "ui-hide-delay" => read_number(v, 0.1, 3600.0, mut t.hide_delay)
+            "ui-fade" => read_number(v, 0.0, 5.0, mut t.fade)
+            "ui-visibility" => if v != "auto" && v != "always" && v != "never" { false } else {
+                t.visibility = v.clone()
+                true
+            }
+            "ui-hide" => read_targets(v, mut t.hidden)
+            _ => { wrong.push("$name: there is no such setting"); continue }
+        }
+        if !ok { wrong.push("$name=$v: ${expected(name)}") }
+    }
+    t.scale *= size
+    (t, wrong)
+}
+
+priv fn expected(name: str) -> str {
+    match name {
+        "ui-style" => "expected default, compact, minimal, cozy or retro"
+        "ui-scale" => "expected a number from 0.5 to 3"
+        "ui-round" => "expected a number from 0 to 2"
+        "ui-line" => "expected a number from 1 to 12"
+        "ui-rows" => "expected 1 or 2"
+        "ui-font" => "expected the name of a font"
+        "ui-bevel" => "expected yes or no"
+        "ui-hide-delay" => "expected seconds from 0.1 to 3600"
+        "ui-fade" => "expected seconds from 0 to 5"
+        "ui-visibility" => "expected auto, always or never"
+        "ui-hide" => "expected none, or names joined by + out of play previous next mute volume audio sub look fullscreen"
+        _ => "expected a color as RRGGBB or AARRGGBB"
+    }
+}
+
+/// The value of one `script-opts` entry, "" without it.
+pub fn script_opt(opts: str, name: str) -> str {
+    for entry in std.text.split(opts, ",") {
+        if entry.starts_with("$name=") { return entry[name.len() + 1..].clone() }
+    }
+    ""
+}
+
+/// The digits of `RRGGBB` or mpv's `AARRGGBB`, with or without a leading `#`; "" for anything else.
+pub fn color(v: str) -> str {
+    let hex = std.text.upper(if v.starts_with("#") { v[1..] } else { v })
+    if hex.len() != 6 && hex.len() != 8 { return "" }
+    for i in 0..hex.len() {
+        if !std.text.is_ascii_hexdigit(hex.byte(i)) { return "" }
+    }
+    hex
+}
+
+priv fn read_ink(v: str, mut out: Ink) -> bool {
+    let hex = color(v)
+    if hex == "" { return false }
+    out.opacity = 1.0
+    if hex.len() == 8 {
+        out.opacity = (try { std.num.parse_u64_radix(hex[..2], 16)? } catch { std.Malformed { .. } | std.Overflow { .. } => 255 }).to_f64() / 255.0
+        hex = hex[2..].clone()
+    }
+    out.color = bgr(hex)
+    true
+}
+
+priv fn bgr(rgb: str) -> str { "${rgb[4..6]}${rgb[2..4]}${rgb[0..2]}" }
+
+priv fn read_number(v: str, low: f64, high: f64, mut out: f64) -> bool {
+    let n = try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => { return false } }
+    // Written so that NaN fails too.
+    if !(n >= low && n <= high) { return false }
+    out = n
+    true
+}
+
+priv fn read_targets(v: str, mut out: Vec<Target>) -> bool {
+    let read: Vec<Target> = []
+    for name in (if v == "none" { [] } else { std.text.split(v, "+") }) {
+        read.push(match name {
+            "play" => Target.Play
+            "previous" => Target.Previous
+            "next" => Target.Next
+            "mute" => Target.Mute
+            "volume" => Target.Volume
+            "audio" => Target.Audio
+            "sub" => Target.Sub
+            "look" => Target.Look
+            "fullscreen" => Target.Fullscreen
+            _ => { return false }
+        })
+    }
+    out = read
+    true
+}
+
+/// The keys to show in hints, out of mpv's `input-bindings`: the user may have moved them.
+pub fn keys(bindings: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in KEYS {
+        let found = ""
+        for i in 0..bindings.len() {
+            if bindings.at_view(i) is .Some(b) {
+                let key = field_str(b, "key")
+                if key.starts_with("MBTN") || key.starts_with("WHEEL") || !wins(bindings, b, key) { continue }
+                if std.text.trim_matches(field_str(b, "cmd"), "0123456789.") != k.1 { continue }
+                if found == "" || key == k.2 { found = key }
+            }
+        }
+        out.push(match found {
+            "SPACE" => "Space"
+            "SHARP" => "#"
+            _ => if found.len() != 1 { found } else if found == std.text.lower(found) { std.text.upper(found) } else { "Shift+$found" }
+        })
+    }
+    out
+}
+
+/// No other binding of the same key has a higher priority.
+priv fn wins(bindings: std.json.Value, b: std.json.Value, key: str) -> bool {
+    for i in 0..bindings.len() {
+        if bindings.at_view(i) is .Some(o) && field_str(o, "key") == key && field_f64(o, "priority") > field_f64(b, "priority") { return false }
+    }
+    true
+}
+
+/// Makes text literal inside an ASS event, the way mpv does: a word joiner breaks backslash
+/// sequences, and braces are escaped. Control characters would split the event.
+pub fn escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_str("\\\u{2060}")
+        } else if b == '{' {
+            out.push_str("\\{")
+        } else if b < ' ' || b == 127 {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Width of a character for a font size of 1: Noto Sans Mono, a little wider than Noto Sans.
+const CELL: f64 = 0.44
+
+// ponytail: widths are estimated from character cells, because libass measures text only
+// while drawing. `osd-overlay` with compute_bounds would be exact, at a render per question.
+fn width(text: str, size: f64) -> f64 { std.text.str_width(text).to_f64() * size * CELL }
+
+/// Text to measure a font by, 100 high.
+pub fn specimen(font: str, text: str) -> str { "{\\rDefault\\an7\\pos(0,0)\\q2\\bord0\\shad0\\fs100\\fn$font}$text" }
+
+/// The factor that makes "dg" as high as in Noto Sans, which the layout was drawn with, and a line
+/// of text at most 7% wider; 1 when they were not measured.
+pub fn letter(size: (f64, f64)) -> f64 {
+    if size.0 > 0.0 && size.1 > 0.0 { std.f64.min(68.0 / size.1, 820.0 / size.0) } else { 1.0 }
+}
+
+/// A closer estimate for a box around text.
+priv fn snug(text: str, size: f64) -> f64 {
+    let ems: f64 = 0.0
+    for c in std.text.chars(text) { ems += em(c) }
+    ems * size * 0.734
+}
+
+/// Width of a character next to that of others.
+priv fn em(c: std.text.Char) -> f64 {
+    match c {
+        'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '|' | '!' | ' ' => 0.27
+        'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' | '/' => 0.37
+        'm' | 'w' | 'M' | 'W' | '%' | '@' => 0.88
+        _ => if c != std.text.lower_char(c) { 0.68 } else { std.f64.min(0.57 * std.text.char_width(c).to_f64(), 1.0) }
+    }
+}
+
+/// Raw text cut to about `room` units and made safe for ASS.
+fn fit(text: str, size: f64, room: f64) -> str {
+    let cells: f64 = 0.0
+    let ems: f64 = 0.0
+    let whole = ""
+    // Up to here the text leaves room for the ellipsis.
+    let cut: u64 = 0
+    for c in std.text.chars(text) {
+        cells += std.text.char_width(c).to_f64() * CELL
+        // Capitals and Cyrillic are wider than the cells; an eighth more than `snug`, to be safe.
+        ems += em(c) * 0.734 * 1.12
+        let used = std.f64.max(cells, ems) * size
+        if used > room { return "${escape(whole[..cut])}\u{2026}" }
+        std.text.push_char(mut whole, c)
+        if used <= room - size * CELL { cut = whole.len() }
+    }
+    escape(whole)
+}
+
+/// The tracks of one type in mpv's `track-list`, as a menu: subtitles can also be off.
+pub fn tracks(list: std.json.Value, kind: str) -> Vec<Track> {
+    let out: Vec<Track> = []
+    if kind == "sub" { out.push(Track { id: "no", title: "Off", lang: "", selected: true }) }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(t) && field_str(t, "type") == kind {
+            let id = field_f64(t, "id").to_u64()
+            let name = field_str(t, "title")
+            // A secondary subtitle is selected too, but this menu sets the main one.
+            let selected = field_bool(t, "selected") && field_f64(t, "main-selection") == 0.0
+            if selected && kind == "sub" { out[0].selected = false }
+            out.push(Track {
+                id: "$id"
+                title: if name == "" { "Track $id" } else { name }
+                lang: std.text.upper(field_str(t, "lang"))
+                selected
+            })
+        }
+    }
+    out
+}
+
+pub fn chapters(list: std.json.Value) -> Vec<Chapter> {
+    let out: Vec<Chapter> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(c) { out.push(Chapter { time: field_f64(c, "time"), title: field_str(c, "title") }) }
+    }
+    out
+}
+
+/// A numeric field, or 0 when it is missing.
+pub fn field_f64(v: std.json.Value, key: str) -> f64 {
+    if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
+}
+
+pub fn field_bool(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+
+priv fn field_str(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// ASS events under construction. Each starts with a reset, or the user's `osd-*` options for mpv's
+/// own texts, such as a box behind them, would apply to the controls too. Every opacity is multiplied by `fade`; `ink` is the color of
+/// text, `pixel` the size of one in units. Text over the picture needs the `halo`; on a solid
+/// surface it would only look like dirt.
+struct Canvas { out: str = "", fade: f64 = 1.0, ink: Ink, theme: Theme, font: str, letter: f64, pixel: f64, halo: bool }
+
+/// An ASS drawing in eighths of a unit, which is what `\p4` divides by.
+struct Path { out: str = "", round: f64 }
+
+priv fn Canvas.path(c: Canvas) -> Path { Path { round: c.theme.round } }
+
+priv fn Canvas.alpha(c: Canvas, opacity: f64) -> str {
+    "&H${std.text.fmt_hex_u64_upper(((1.0 - opacity * c.fade) * 255.0).round().to_u64(), 2)}&"
+}
+
+/// Changes the opacity of the text that follows within one event.
+priv fn Canvas.tint(c: Canvas, opacity: f64) -> str { "{\\1a${c.alpha(opacity * c.ink.opacity)}}" }
+
+priv fn Canvas.shape(mut c: Canvas, d: Path, ink: Ink, opacity: f64, tags: str) {
+    if d.out == "" { return }
+    c.out.push("{\\rDefault\\an7\\pos(0,0)\\bord0\\shad0\\1c&H${ink.color}&\\1a${c.alpha(opacity * ink.opacity)}$tags\\p4}${d.out}{\\p0}\n")
+}
+
+/// The highlight behind a control; none at opacity 0.
+priv fn Canvas.plate(mut c: Canvas, r: Rect, radius: f64, opacity: f64) {
+    if opacity <= 0.0 { return }
+    let d = c.path()
+    rect(mut d, r, radius)
+    c.shape(d, c.ink.clone(), opacity, "")
+}
+
+/// Darkens an edge of the picture and lets it fade out: a rectangle blurred far beyond the
+/// window, so that only its inner edge shows.
+priv fn Canvas.scrim(mut c: Canvas, r: Rect, ink: Ink) {
+    let d = c.path()
+    let top = if r.y <= 0.0 { -200.0 } else { r.y }
+    rect(mut d, Rect { x: -200.0, y: top, w: r.w + 400.0, h: r.h + 200.0 }, 0.0)
+    c.shape(d, ink, 1.0, "\\blur50")
+}
+
+/// `anchor` is an ASS alignment; `text` must already be safe for ASS.
+priv fn Canvas.text(mut c: Canvas, x: f64, y: f64, anchor: u64, size: f64, opacity: f64, tags: str, text: str) {
+    let t = c.theme
+    let halo = if !c.halo { "\\bord0" } else { "\\bord1.5\\blur3\\3c&H${t.shade.color}&\\3a${c.alpha(0.5)}" }
+    let font = if c.font == "" { "" } else { "\\fn${c.font}" }
+    c.out.push("{\\rDefault\\an$anchor\\pos(${one(x)},${one(y)})\\q2\\shad0$halo\\fs${one(size * c.letter)}\\1c&H${c.ink.color}&\\1a${c.alpha(opacity * c.ink.opacity)}$font$tags}$text\n")
+}
+
+/// The nearest edge between two pixels.
+priv fn Canvas.snap(c: Canvas, v: f64) -> f64 { (v / c.pixel).round() * c.pixel }
+
+/// A surface with two rings of light and shadow around it, raised or sunken. `light` brightens
+/// it under the pointer. Edges are whole pixels: blurred ones would look worn.
+priv fn Canvas.box(mut c: Canvas, r: Rect, up: bool, fill: Ink, light: f64) {
+    let t = c.edge()
+    let b = Rect { x: c.snap(r.x), y: c.snap(r.y), w: c.snap(r.x + r.w) - c.snap(r.x), h: c.snap(r.y + r.h) - c.snap(r.y) }
+    let face = c.path()
+    rect(mut face, b, 0.0)
+    c.shape(face, fill, 1.0, "")
+    if light > 0.0 { c.shape(face, white(), light, "") }
+    let rings = if up { [(1.0f64, 1.0f64), (0.5, 0.33)] } else { [(0.33f64, 1.0f64), (1.0, 0.5)] }
+    for i in 0..2 {
+        let q = inset(b, i.to_f64() * t)
+        // Less than two rings high, with room for rounding.
+        if q.h < 1.5 * t { break }
+        let above = c.path()
+        polygon(mut above, q.x, q.y, 0.0, [0.0, 0.0, q.w - t, 0.0, q.w - t, t, t, t, t, q.h - t, 0.0, q.h - t])
+        let below = c.path()
+        polygon(mut below, q.x, q.y, 0.0, [q.w, 0.0, q.w, q.h, 0.0, q.h, 0.0, q.h - t, q.w - t, q.h - t, q.w - t, 0.0])
+        c.shape(above, if up { white() } else { black() }, rings[i].0, "")
+        c.shape(below, if up { black() } else { white() }, rings[i].1, "")
+    }
+}
+
+/// Thickness of one ring: a unit, in whole pixels.
+priv fn Canvas.edge(c: Canvas) -> f64 { std.f64.max((1.0 / c.pixel).round(), 1.0) * c.pixel }
+
+/// A title bar.
+priv fn Canvas.caption(mut c: Canvas, r: Rect, text: str) {
+    let d = c.path()
+    rect(mut d, r, 0.0)
+    c.shape(d, c.theme.accent.clone(), 1.0, "")
+    c.ink = on(c.theme.accent)
+    c.text(r.x + 9.0, r.y + r.h / 2.0, 4, TEXT, 1.0, "\\b1", text)
+    c.ink = c.theme.text.clone()
+}
+
+/// A tooltip that stands on the bar around `x`; `more` is paler.
+priv fn Canvas.tip(mut c: Canvas, l: Layout, x: f64, what: str, more: str) {
+    let wide = snug("$what$more", SMALL) + 16.0
+    let room = std.f64.max(l.w - wide - 12.0, 0.0)
+    let r = Rect { x: c.snap(std.f64.clamp(x - wide / 2.0, 6.0, 6.0 + room)), y: c.snap(l.top - 38.0), w: c.snap(wide), h: c.snap(28.0) }
+    let edge = c.path()
+    rect(mut edge, r, 0.0)
+    c.shape(edge, black(), 1.0, "")
+    let face = c.path()
+    rect(mut face, inset(r, c.edge()), 0.0)
+    c.shape(face, Ink { color: "E1FFFF" }, 1.0, "")
+    c.ink = black()
+    c.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 5, SMALL, 1.0, "", "\u{200E}$what${c.tint(0.65)}$more")
+    c.ink = c.theme.text.clone()
+}
+
+/// Engraved, as Windows 95 shows what cannot be used now: gray over a white shadow.
+priv fn Canvas.embossed(c: Canvas) -> str { "\\shad1\\4c&HFFFFFF&\\4a${c.alpha(1.0)}" }
+
+priv fn white() -> Ink { Ink { color: "FFFFFF" } }
+
+priv fn black() -> Ink { Ink { color: "000000" } }
+
+priv fn gray() -> Ink { Ink { color: "808080" } }
+
+/// White or black, whichever reads better on a color.
+priv fn on(ink: Ink) -> Ink {
+    // Luminance, with squares in place of the exact curve.
+    let light: f64 = 0.0
+    for part in [(4u64, 0.2126f64), (2, 0.7152), (0, 0.0722)] {
+        let v = (try { std.num.parse_u64_radix(ink.color[part.0..part.0 + 2], 16)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }).to_f64() / 255.0
+        light += v * v * part.1
+    }
+    if light > 0.35 { black() } else { white() }
+}
+
+priv fn inset(r: Rect, by: f64) -> Rect { Rect { x: r.x + by, y: r.y + by, w: r.w - 2.0 * by, h: r.h - 2.0 * by } }
+
+priv fn one(v: f64) -> str { std.text.fmt_f64_fixed(v, 1) }
+
+/// Rounds to half a unit: playback then redraws the line only when it visibly moves.
+priv fn half(v: f64) -> f64 { (v * 2.0).round() / 2.0 }
+
+priv fn point(mut d: Path, x: f64, y: f64) { d.out.push(" ${(x * 8.0).round().to_i64()} ${(y * 8.0).round().to_i64()}") }
+
+/// Adds a closed polygon around `x`, `y` with corners rounded by up to `radius`. Clockwise
+/// points fill, counterclockwise ones cut a hole into what is already there.
+priv fn polygon(mut d: Path, x: f64, y: f64, radius: f64, points: [f64]) {
+    let n = points.len() / 2
+    let r = radius * d.round
+    for i in 0..n {
+        let at = (points[2 * i], points[2 * i + 1])
+        let before = (i + n - 1) % n
+        let after = (i + 1) % n
+        let from = toward(at, (points[2 * before], points[2 * before + 1]), r)
+        let to = toward(at, (points[2 * after], points[2 * after + 1]), r)
+        d.out.push(if i == 0 { "m" } else { " l" })
+        point(mut d, x + from.0, y + from.1)
+        if r > 0.0 {
+            // 0.55 of the way to the corner makes a quarter circle out of a right angle.
+            d.out.push(" b")
+            point(mut d, x + std.f64.lerp(from.0, at.0, 0.55), y + std.f64.lerp(from.1, at.1, 0.55))
+            point(mut d, x + std.f64.lerp(to.0, at.0, 0.55), y + std.f64.lerp(to.1, at.1, 0.55))
+            point(mut d, x + to.0, y + to.1)
+        }
+    }
+    d.out.push(" ")
+}
+
+/// The point `r` away from `a` on the way to `b`, at most halfway.
+priv fn toward(a: (f64, f64), b: (f64, f64), r: f64) -> (f64, f64) {
+    let len = std.f64.hypot(b.0 - a.0, b.1 - a.1)
+    let t: f64 = if len > 0.0 { std.f64.min(r / len, 0.5) } else { 0.0 }
+    (std.f64.lerp(a.0, b.0, t), std.f64.lerp(a.1, b.1, t))
+}
+
+priv fn rect(mut d: Path, r: Rect, radius: f64) {
+    // Rounder than round would turn the ends of a line into ellipses.
+    let most = std.f64.min(r.w, r.h) / 2.0 / std.f64.max(d.round, 1.0)
+    polygon(mut d, r.x, r.y, std.f64.min(radius, most), [0.0, 0.0, r.w, 0.0, r.w, r.h, 0.0, r.h])
+}
+
+priv fn hole(mut d: Path, r: Rect, radius: f64) { polygon(mut d, r.x, r.y, radius, [0.0, 0.0, 0.0, r.h, r.w, r.h, r.w, 0.0]) }
+
+priv fn dot(mut d: Path, x: f64, y: f64, r: f64) { rect(mut d, Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, r) }
+
+/// The part of a line up to `at`, with a gap between its pieces.
+priv fn Canvas.progress(c: Canvas, line: Rect, parts: Vec<(f64, f64)>, at: f64) -> Path {
+    let d = c.path()
+    let end = half(line.w * at)
+    for p in parts {
+        let from: f64 = if p.0 > 0.0 { p.0 * line.w + 1.5 } else { 0.0 }
+        let to = std.f64.min(if p.1 < 1.0 { p.1 * line.w - 1.5 } else { line.w }, end)
+        if to > from { rect(mut d, Rect { x: line.x + from, y: line.y, w: to - from, h: line.h }, line.h / 2.0) }
+    }
+    d
+}
+
+priv fn icon_play(mut d: Path, x: f64, y: f64, paused: bool) {
+    if paused {
+        polygon(mut d, x, y, 2.0, [-6.5, -9.5, 10.0, 0.0, -6.5, 9.5])
+        return
+    }
+    rect(mut d, Rect { x: x - 7.5, y: y - 9.0, w: 5.0, h: 18.0 }, 1.5)
+    rect(mut d, Rect { x: x + 2.5, y: y - 9.0, w: 5.0, h: 18.0 }, 1.5)
+}
+
+/// `side` is -1 for the previous file, 1 for the next.
+priv fn icon_skip(mut d: Path, x: f64, y: f64, side: f64) {
+    polygon(mut d, x, y, 1.6, [-7.0 * side, -7.5, 4.5 * side, 0.0, -7.0 * side, 7.5])
+    rect(mut d, Rect { x: x + 5.8 * side - 1.2, y: y - 7.0, w: 2.4, h: 14.0 }, 1.2)
+}
+
+priv fn icon_speaker(mut d: Path, x: f64, y: f64, volume: f64) {
+    polygon(mut d, x, y, 1.2, [-11.0, -3.8, -7.0, -3.8, -1.0, -9.0, -1.0, 9.0, -7.0, 3.8, -11.0, 3.8])
+    if volume <= 0.0 {
+        polygon(mut d, x + 6.5, y, 0.9, [-4.4, -3.0, -3.0, -4.4, 4.4, 3.0, 3.0, 4.4])
+        polygon(mut d, x + 6.5, y, 0.9, [3.0, -4.4, 4.4, -3.0, -3.0, 4.4, -4.4, 3.0])
+        return
+    }
+    wave(mut d, x - 1.5, y, 6.5)
+    if volume >= 50.0 { wave(mut d, x - 1.5, y, 11.5) }
+}
+
+/// A quarter ring opening to the left, two units thick, with round ends.
+priv fn wave(mut d: Path, x: f64, y: f64, r: f64) {
+    // 0.707 is cos 45; 1.098 and 0.317 place the control points of a quarter circle.
+    let inner = r - 2.0
+    d.out.push("m")
+    point(mut d, x + 0.707 * r, y - 0.707 * r)
+    d.out.push(" b")
+    point(mut d, x + 1.098 * r, y - 0.317 * r)
+    point(mut d, x + 1.098 * r, y + 0.317 * r)
+    point(mut d, x + 0.707 * r, y + 0.707 * r)
+    d.out.push(" l")
+    point(mut d, x + 0.707 * inner, y + 0.707 * inner)
+    d.out.push(" b")
+    point(mut d, x + 1.098 * inner, y + 0.317 * inner)
+    point(mut d, x + 1.098 * inner, y - 0.317 * inner)
+    point(mut d, x + 0.707 * inner, y - 0.707 * inner)
+    d.out.push(" ")
+    let end = 0.707 * (r - 1.0)
+    dot(mut d, x + end, y - end, 1.0)
+    dot(mut d, x + end, y + end, 1.0)
+}
+
+priv fn icon_audio(mut d: Path, x: f64, y: f64) {
+    for bar in [(-8.0f64, 3.0f64), (-4.0, 7.0), (0.0, 9.5), (4.0, 5.5), (8.0, 3.0)] {
+        rect(mut d, Rect { x: x + bar.0 - 1.1, y: y - bar.1, w: 2.2, h: 2.0 * bar.1 }, 1.1)
+    }
+}
+
+/// Outlined while subtitles are off, filled while they are on.
+priv fn icon_subtitles(mut d: Path, x: f64, y: f64, on: bool) {
+    rect(mut d, Rect { x: x - 11.0, y: y - 8.5, w: 22.0, h: 17.0 }, 3.5)
+    if !on { hole(mut d, Rect { x: x - 9.0, y: y - 6.5, w: 18.0, h: 13.0 }, 1.5) }
+    for dash in [(-6.5f64, -1.2f64, 8.0f64), (3.5, -1.2, 3.0), (-6.5, 2.8, 3.0), (-1.5, 2.8, 8.0)] {
+        let r = Rect { x: x + dash.0, y: y + dash.1, w: dash.2, h: 2.0 }
+        if on { hole(mut d, r, 1.0) } else { rect(mut d, r, 1.0) }
+    }
+}
+
+priv fn icon_gear(mut d: Path, x: f64, y: f64) {
+    let points: Vec<f64> = []
+    for tooth in 0..8 {
+        for corner in [(-11.0f64, 10.0f64), (11.0, 10.0), (15.0, 7.2), (30.0, 7.2)] {
+            let angle = (tooth.to_f64() * 45.0 + corner.0) * 0.0174533
+            points.push(corner.1 * std.f64.cos(angle))
+            points.push(corner.1 * std.f64.sin(angle))
+        }
+    }
+    polygon(mut d, x, y, 0.8, points)
+    hole(mut d, Rect { x: x - 3.4, y: y - 3.4, w: 6.8, h: 6.8 }, 3.4)
+}
+
+/// Corners pointing out, or in while the window already fills the screen.
+priv fn icon_fullscreen(mut d: Path, x: f64, y: f64, on: bool) {
+    let tip: f64 = if on { 3.0 } else { 8.5 }
+    let end: f64 = if on { 8.5 } else { 3.0 }
+    let inner: f64 = if on { 5.2 } else { 6.3 }
+    for a in [-1.0f64, 1.0] {
+        for b in [-1.0f64, 1.0] {
+            polygon(mut d, x, y, 0.8, [tip * a, tip * b, tip * a, end * b, inner * a, end * b, inner * a, inner * b, end * a, inner * b, end * a, tip * b])
+        }
+    }
+}

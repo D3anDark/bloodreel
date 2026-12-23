@@ -1,0 +1,1085 @@
+namespace app
+
+const USAGE: str = """
+    usage: blood-mpv [--option[=value] | --no-option]... [--] FILE|URL...
+
+    Plays files through libmpv with an on-screen controller written in Blood.
+    Options are mpv's own (man mpv) and are passed through unchanged. Keys are mpv's
+    defaults: space, arrows, f, m, q.
+
+    Settings live in ~/.config/blood-mpv (on Windows %APPDATA%\\blood-mpv), or the directory
+    given as --config-dir:
+      look.conf    colors, sizes, fonts, subtitles; the gear in the player writes and opens it
+      mpv.conf     any mpv option
+      input.conf   keys
+    A name out of look.conf works as an option too: --ui-accent=3B82F6. --no-config ignores
+    all three files.
+    """
+
+/// How soon the controller hides once the pointer has left the window.
+const LEAVE_NS: u64 = 500_000_000
+/// How often look.conf is read while another window, perhaps an editor, has the focus, or when
+/// this mpv cannot tell.
+const POLL_NS: u64 = 1_000_000_000
+const LOOK_BYTES: u64 = 65536
+
+/// mpv's CLI defaults that libmpv turns off, then what fits its messages to our controller:
+/// it shows seeks itself, and its title takes the top edge.
+const DEFAULTS: [(str, str); 19] = [
+    ("config", "yes")
+    ("terminal", "yes"), ("input-terminal", "yes"), ("input-default-bindings", "yes"), ("input-vo-keyboard", "yes")
+    ("input-media-keys", "yes"), ("media-controls", "yes"), ("idle", "once"), ("osc", "no")
+    ("osd-bar", "no"), ("osd-on-seek", "no"), ("osd-align-x", "right"), ("osd-margin-y", "56"), ("osd-font", look.FONT)
+    ("osd-font-size", "24"), ("sub-font", look.FONT)
+    // What look.conf calls the default is that of new mpv; the older ones have others.
+    ("sub-font-size", "38"), ("sub-border-size", "1.65"), ("sub-ass-override", "scale")
+]
+
+const TIME: u64 = 1
+const DURATION: u64 = 2
+const VOLUME: u64 = 3
+const PAUSE: u64 = 4
+const MUTE: u64 = 5
+const TITLE: u64 = 6
+const MOUSE: u64 = 7
+const SIZE: u64 = 8
+const TRACKS: u64 = 9
+const CHAPTERS: u64 = 10
+const HIDPI: u64 = 11
+const FULLSCREEN: u64 = 12
+const FILE: u64 = 13
+const FILES: u64 = 14
+const LOOP: u64 = 15
+const SUBS_SHOWN: u64 = 16
+const BUFFERING: u64 = 17
+const FILLED: u64 = 18
+const CACHED: u64 = 19
+const FOCUSED: u64 = 20
+const SCRIPT_OPTS: u64 = 21
+const FONT: u64 = 22
+/// The first of `osc.LOOK`; the others follow.
+const LOOK: u64 = 100
+
+/// The hooks: a file is about to go or to come, and mpv has read what it stored about it.
+const LEAVING: u64 = 1
+const LOADING: u64 = 2
+
+pub struct BadArg { arg: str }
+
+pub struct Setting {
+    name: str
+    value: std.bytes.Bytes
+    /// Written without a value, so `value` is only the assumed "yes".
+    bare: bool = false
+}
+
+pub struct Item { path: std.bytes.Bytes, playlist: bool = false }
+
+pub struct Args {
+    help: bool = false
+    settings: Vec<Setting> = []
+    files: Vec<Item> = []
+}
+
+pub fn parse(argv: Vec<std.bytes.Bytes>) -> Args fails { BadArg } {
+    let out = Args {}
+    let literal = false
+    for raw in argv {
+        let arg = std.text.from_utf8_lossy(raw)
+        if literal || arg == "-" || !arg.starts_with("-") {
+            out.files.push(Item { path: raw.clone() })
+        } else if arg == "--" {
+            literal = true
+        } else if arg == "--help" || arg == "-h" {
+            out.help = true
+        } else if !arg.starts_with("--") {
+            fail BadArg { arg }
+        } else {
+            let o = setting(raw)?
+            if o.name != "playlist" { out.settings.push(o); continue }
+            if o.bare { fail BadArg { arg } }
+            out.files.push(Item { path: o.value, playlist: true })
+        }
+    }
+    out
+}
+
+/// `--name=value`, `--name` (yes) or `--no-name` (no). Values stay bytes: they can be paths.
+priv fn setting(raw: [u8]) -> Setting fails { BadArg } {
+    let end: u64 = 2
+    while end < raw.len() && raw[end] != '=' { end += 1 }
+    let name = std.text.from_utf8_lossy(raw[2..end])
+    let value = std.bytes.Bytes.new()
+    let bare = false
+    if end < raw.len() {
+        value.push_bytes(raw[end + 1..])
+    } else if name.starts_with("no-") {
+        name = name[3..].clone()
+        value.push_str("no")
+    } else {
+        value.push_str("yes")
+        bare = true
+    }
+    if name == "" { fail BadArg { arg: std.text.from_utf8_lossy(raw) } }
+    Setting { name, value, bare }
+}
+
+/// The files as one playlist: only a whole playlist is shuffled, resumed or started in the
+/// middle. "" for a single file, and for names that a line of a playlist cannot hold. `full` makes
+/// a path absolute: older mpv looks for relative ones beside the playlist.
+pub fn as_playlist(files: Vec<Item>, full: str -> str) -> str {
+    let out = "memory://#EXTM3U\n"
+    if files.len() < 2 { return "" }
+    for f in files {
+        let path = try { f.path.clone().into_str()? } catch { std.Malformed { .. } => { return "" } }
+        if f.playlist || path == "" || path == "-" { return "" }
+        if !path.contains("://") { path = full(path) }
+        if path != std.text.trim(path) || path.contains("\n") || path.contains("\r") { return "" }
+        out.push("$path\n")
+    }
+    out
+}
+
+/// Windows hands `*.mkv` over as it was typed, so there each program looks the files up itself. A
+/// pattern that fits none stays a name, as in mpv.
+priv fn spread(files: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
+    let out: Vec<Item> = []
+    for f in files {
+        let path = std.text.from_utf8_lossy(f.path)
+        let raw = std.bytes.of_str(path)
+        let at = raw.len()
+        while at > 0 && raw[at - 1] != '/' && raw[at - 1] != '\\' && raw[at - 1] != ':' { at -= 1 }
+        let found = out.len()
+        if !f.playlist && (path[at..].contains("*") || path[at..].contains("?")) {
+            let entries = try { std.sys.Fs.list("${path[..at]}.")? } catch { std.sys.IoError { .. } => [] }
+            for e in entries {
+                if !fits(e.name, path[at..]) { continue }
+                out.push(Item { path: std.bytes.Bytes.from_vec(std.bytes.of_str("${path[..at]}${e.name}")) })
+            }
+        }
+        if out.len() == found { out.push(f.clone()) }
+    }
+    out
+}
+
+/// Whether a file name fits a pattern with `*` and `?`, in any case.
+pub fn fits(name: str, pattern: str) -> bool {
+    let n: Vec<u32> = []
+    let p: Vec<u32> = []
+    for c: u32 in std.text.lower(name).chars() { n.push(c) }
+    // Windows means every file by this, with a dot or without.
+    for c: u32 in std.text.lower(if pattern == "*.*" { "*" } else { pattern }).chars() { p.push(c) }
+    let i: u64 = 0
+    let j: u64 = 0
+    // Behind the last `*`, and what it has taken so far.
+    let star: Option<u64> = .None
+    let taken: u64 = 0
+    while i < n.len() {
+        if j < p.len() && p[j] == '*' {
+            j += 1
+            star = .Some(j)
+            taken = i
+        } else if j < p.len() && (p[j] == '?' || p[j] == n[i]) {
+            i += 1
+            j += 1
+        } else if star is .Some(after) {
+            taken += 1
+            i = taken
+            j = after
+        } else {
+            return false
+        }
+    }
+    while j < p.len() && p[j] == '*' { j += 1 }
+    j == p.len()
+}
+
+/// The option and the operation behind a name that only mpv's own command line knows, like
+/// `sub-file` or `vf-append`; "" for others.
+pub fn list_change(name: str) -> (str, str) {
+    match name {
+        "sub-file" | "audio-file" | "external-file" | "cover-art-file" | "glsl-shader" | "script" | "script-opt" => return ("${name}s", "append")
+        _ => ()
+    }
+    for op in ["append", "add", "pre", "set", "clr", "remove", "toggle"] {
+        if name.ends_with("-$op") { return (name[..name.len() - op.len() - 1].clone(), op.clone()) }
+    }
+    ("", "")
+}
+
+struct Ui {
+    s: osc.State = osc.State {}
+    /// The client name mpv routes our bindings by.
+    name: str
+    /// The controller is on, or fading in; `s.fade` follows.
+    shown: bool = false
+    /// Our mouse bindings are active: the pointer is on a control, or a menu is open.
+    grabbed: bool = false
+    /// The pointer moved since the last refresh.
+    moved: bool = false
+    hide_at: u64 = 0
+    faded_at: u64 = 0
+    /// `time-pos` and the cache are being watched.
+    watching: bool = false
+    /// The menu's keys are bound.
+    keys: bool = false
+    drawn: str = ""
+    /// The font that `s.letter` was measured for.
+    measured: str = ""
+    /// The user's values of the two options a grab overrides, while it lasts.
+    dragging: str = ""
+    cursor: str = ""
+    /// `watch-later-options`: what `Q` stores about a file.
+    stored: str
+    /// The options of the command line. What mpv stored about a file must not replace their
+    /// values, which are kept here while it loads.
+    given: Vec<Setting>
+    kept: Vec<str> = []
+    loading: bool = false
+    /// For when the first file starts: sooner, mpv would end or begin with another one.
+    late: Vec<(str, str)>
+    /// Percent by which `sub-pos` is reduced now.
+    lifted: f64 = 0.0
+    /// Before mpv 0.37 that option knows whole percents only.
+    whole: bool
+    /// look.conf, or "" when the player runs without a configuration.
+    path: str
+    /// What it holds, as far as known.
+    disk: str = ""
+    /// Its text with the choices that could not be saved, and the settings taken from that.
+    file: str = ""
+    look: Vec<(str, str)> = []
+    /// What those settings replaced.
+    origin: Vec<(str, str)> = []
+    read_at: u64 = 0
+    unfocused: bool = false
+    /// The last message, so that a lasting problem is told once.
+    said: str = ""
+    loaded: bool = false
+    played: u64 = 0
+    failed: u64 = 0
+    quit: bool = false
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    try {
+        let args = parse(std.os.args_bytes())?
+        if args.help {
+            std.sys.Stdio.write_out(USAGE)?
+            return 0
+        }
+        if std.os.target() is .Windows { args.files = spread(args.files) }
+        // Without a home there is no configuration.
+        let dir = match std.sys.config_dir() { .Some(d) => std.path.join(d, "blood-mpv"), .None => "" }
+        if std.os.target() is .MacOs {
+            provide { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemProcess } { mac(args, dir) }
+        }
+        provide { mpv.Lib, std.Unsafe } { play(args, dir)? }
+    } catch {
+        BadArg { arg } => { complain("bad argument '$arg': write options as --name=value"); 1 }
+        std.sys.IoError { .. } => 1
+        std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 }
+    }
+}
+
+priv fn complain(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blood-mpv: $message") }
+
+@repr(transparent)
+@derive(Copy)
+struct Object { priv raw: u64 }
+
+extern service AppKit {
+    @objc_class("NSApplication") fn class() -> Object
+    @objc("sharedApplication") fn shared(c: Object) -> Object
+    @objc("run") fn run(app: Object)
+}
+
+/// A Mac hands out windows on the main thread only, so that one serves AppKit, as in mpv's own
+/// program, and the player has a thread to itself. Its end is the end of the process.
+priv fn mac(args: Args, dir: str) needs { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let app = AppKit.shared(AppKit.class())
+    scope {
+        let player: std.tasks.Task<(), std.tasks.NoError> = fork {
+            let code: u8 = provide { std.Unsafe } {
+                try { play(args, dir)? } catch { std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 } }
+            }
+            std.sys.Process.exit(code)
+        }
+        AppKit.run(app)
+        std.tasks.Task.join_ok(move player)
+    }
+}
+
+/// Applies a setting of the command line; below 0 is mpv's error. Before `initialize` a setting
+/// can choose the configuration, after it a setting wins over mpv.conf. What adds to something,
+/// needs mpv.conf or has to be looked up waits for the second time.
+priv fn apply(p: mpv.Player, o: Setting, running: bool) -> i32 needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    if !running && (o.name == "profile" || o.name == "include") { return 0 }
+    if o.name.starts_with("ui-") { return put(p, o.name, std.text.from_utf8_lossy(o.value))? }
+    // The "yes" may be no value for it; the second time tells.
+    if !running && o.bare { p.option(o.name, "")?; return 0 }
+    // `no` would end the player before it has its files.
+    if o.name == "idle" && std.text.from_utf8_lossy(o.value) == "no" { return p.option("idle", "once")? }
+    let digits = hex(o.name, std.text.from_utf8_lossy(o.value))
+    let name = if running { spelled(p, o.name)? } else { o.name.clone() }
+    let code = if digits == "" { p.option(name, o.value)? } else { p.option(name, digits)? }
+    if code != mpv.NO_SUCH_OPTION { return code }
+    if !running { return 0 }
+    let change = list_change(o.name)
+    if change.0 == "" { return code }
+    // Scripts named after the start are only loaded on demand.
+    if change.0 == "scripts" && change.1 == "append" { return p.send(["load-script"], o.value, [])? }
+    p.send(["change-list", change.0, change.1], o.value, [])?
+}
+
+/// `--name` alone, where mpv would not take that as a "yes" either.
+priv fn lacks_value(p: mpv.Player, o: Setting) -> bool needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    if !o.bare || o.name == "hwdec" { return false }
+    let change = list_change(o.name).1
+    (change != "" && change != "clr") || p.get("option-info/${o.name}/type")?.starts_with("String")
+}
+
+/// A color as mpv wants it, with a # before its digits; "" when it is none.
+priv fn hex(name: str, value: str) -> str {
+    let digits = if name.ends_with("-color") { osc.color(value) } else { "" }
+    if digits == "" { "" } else { "#$digits" }
+}
+
+/// The name this mpv has for an option: before 0.39 an outline was a border.
+priv fn spelled(p: mpv.Player, name: str) -> str needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    if !name.contains("-outline-") || p.get("option-info/$name/name")? != "" { return name.clone() }
+    name.replace("-outline-", "-border-")
+}
+
+/// The one name that mpv knows an option by, or the name itself for a setting of the controller.
+priv fn real(p: mpv.Player, name: str) -> str needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    let known = p.get("option-info/${spelled(p, name)?}/name")?
+    if known == "" { name.clone() } else { known }
+}
+
+/// Without a file mpv ends with its usage, unless something keeps it open.
+// ponytail: `idle=once` in mpv.conf looks like the default of this player, so it does not count.
+priv fn stays(idle: str, given: Vec<Setting>) -> bool {
+    let stays = idle == "yes"
+    for o in given {
+        let value = std.text.from_utf8_lossy(o.value)
+        if o.name == "idle" { stays = value != "no" }
+        if (o.name == "profile" || o.name == "player-operation-mode") && value.contains("pseudo-gui") { stays = true }
+    }
+    stays
+}
+
+/// Sets an option, or one of the controller's own settings, where "" is the default.
+priv fn put(p: mpv.Player, name: str, value: str) -> i32 needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    if name == "script-opts" {
+        let before = p.get("script-opts")?
+        let code = p.command(["set", "script-opts", value.clone()])?
+        // That replaced the whole list, which holds the controller's settings too.
+        for e in std.text.split(before, ",") {
+            if e.starts_with("ui-") { p.command(["change-list", "script-opts", "append", e.clone()])? }
+        }
+        return code
+    }
+    if !name.starts_with("ui-") {
+        let digits = hex(name, value)
+        return p.command(["set", spelled(p, name)?, if digits == "" { value.clone() } else { digits }])?
+    }
+    // The next setting would start there.
+    if value.contains(",") { return mpv.BAD_VALUE }
+    if value == "" { return p.command(["change-list", "script-opts", "remove", name.clone()])? }
+    p.command(["change-list", "script-opts", "append", "$name=$value"])?
+}
+
+priv fn value(p: mpv.Player, name: str) -> str needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    if name.starts_with("ui-") { return osc.script_opt(p.get("script-opts")?, name) }
+    let now = p.get(spelled(p, name)?)?
+    if name != "script-opts" { return now }
+    // The controller's settings in that list have a life of their own.
+    let others: Vec<str> = []
+    for e in std.text.split(now, ",") {
+        if !e.starts_with("ui-") { others.push(e.clone()) }
+    }
+    std.text.join(others, ",")
+}
+
+/// `dir` holds the configuration; "" is none.
+priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    let .Some(p) = mpv.Player.create() else {
+        complain("libmpv could not start (out of memory, or LC_NUMERIC is not C)")
+        return 1
+    }
+    let played = false
+    // mpv on Windows waits forever when it is closed before its thread for the media keys has a
+    // window (osdep/win32/smtc.cpp). With nothing played, the end of the process is enough there.
+    defer { if played || !(std.os.target() is .Windows) { p.close() } }
+    for d in DEFAULTS {
+        let code = p.option(d.0, d.1)?
+        // An older mpv lacks some.
+        if code < 0 && code != mpv.NO_SUCH_OPTION { complain("default ${d.0}=${d.1}: ${mpv.reason(code)}"); return 1 }
+    }
+    let code = if dir == "" { p.option("config", "no")? } else { p.option("config-dir", dir)? }
+    if code < 0 { complain("config-dir=$dir: ${mpv.reason(code)}"); return 1 }
+    let idle = ""
+    let late: Vec<(str, str)> = []
+    let first: Vec<str> = []
+    for pass in 0..3 {
+        if pass == 1 {
+            let code = p.initialize()
+            if code < 0 { complain("libmpv: ${mpv.reason(code)}"); return 1 }
+            idle = p.get("idle")?
+            if idle == "no" {
+                p.option("idle", "yes")?
+                idle = "once"
+                late.push(("idle", idle.clone()))
+            }
+            for o in args.settings { first.push(p.get(option_of(o))?) }
+        }
+        for o in args.settings {
+            // Our own come last: `--script-opts` replaces the list they are kept in.
+            if o.name.starts_with("ui-") != (pass == 2) { continue }
+            if o.name == "idle" && pass == 1 {
+                idle = if std.text.from_utf8_lossy(o.value) == "yes" { "yes" } else { "once" }
+                if late.len() > 0 { late[0].1 = idle.clone(); continue }
+            }
+            if pass == 1 && lacks_value(p, o)? { complain("--${o.name} needs a value: write --${o.name}=value"); return 1 }
+            let code = apply(p, o, pass > 0)?
+            if code < 0 { complain("--${o.name}: ${mpv.reason(code)}"); return 1 }
+        }
+    }
+    if args.files.len() == 0 && !stays(idle, args.settings) {
+        std.sys.Stdio.eprintln(USAGE)
+        return 1
+    }
+    // `Q` stores what differs from the values at `initialize`. Where the command line only wins
+    // after that, over mpv.conf, it would count as a change by the user. "start" is the place.
+    for i in 0..first.len() {
+        let name = option_of(args.settings[i])
+        if p.get(name)? == first[i] { continue }
+        name = real(p, name["options/".len()..].clone())?
+        if name != "start" { run(p, ["change-list", "watch-later-options", "remove", name])? }
+    }
+
+    let home = p.get("config-dir")?
+    let ui = Ui {
+        path: if home == "" || p.get("config")? == "no" { "" } else { std.path.join(p.expand(home)?, "look.conf") }
+        name: p.name()
+        stored: p.get("watch-later-options")?
+        whole: p.get("option-info/sub-pos/type")? == "Integer"
+        given: args.settings.clone()
+        // Left open, it ends only when told to.
+        quit: idle == "yes"
+        late
+    }
+    ui.s.editable = ui.path != ""
+    ui.s.keys = osc.keys(json(p.get("input-bindings")?))
+    for name in osc.LOOK { ui.s.base.push(value(p, name)?) }
+    ui.s.look = ui.s.base.clone()
+    reload(p, mut ui, args.settings)?
+
+    let watched: [(u64, str, i32); 20] = [
+        (DURATION, "duration", mpv.NUMBER), (VOLUME, "volume", mpv.NUMBER), (PAUSE, "pause", mpv.TEXT)
+        (MUTE, "mute", mpv.TEXT), (TITLE, "media-title", mpv.TEXT), (MOUSE, "mouse-pos", mpv.TEXT)
+        (SIZE, "osd-dimensions", mpv.TEXT), (TRACKS, "track-list", mpv.TEXT), (CHAPTERS, "chapter-list", mpv.TEXT)
+        (HIDPI, "display-hidpi-scale", mpv.NUMBER), (FULLSCREEN, "fullscreen", mpv.TEXT)
+        (FILE, "playlist-pos-1", mpv.NUMBER), (FILES, "playlist-count", mpv.NUMBER), (LOOP, "loop-playlist", mpv.TEXT)
+        (SUBS_SHOWN, "sub-visibility", mpv.TEXT), (BUFFERING, "paused-for-cache", mpv.TEXT)
+        (FILLED, "cache-buffering-state", mpv.NUMBER), (FOCUSED, "focused", mpv.TEXT)
+        (SCRIPT_OPTS, "script-opts", mpv.TEXT), (FONT, "osd-font", mpv.TEXT)
+    ]
+    for w in watched {
+        let code = p.observe(w.0, w.1, w.2)?
+        if code < 0 { complain("watching ${w.1}: ${mpv.reason(code)}"); return 1 }
+    }
+    for i in 0..osc.ACCENT {
+        let code = p.observe(LOOK + i, spelled(p, osc.LOOK[i])?, mpv.TEXT)?
+        if code < 0 { complain("watching ${osc.LOOK[i]}: ${mpv.reason(code)}"); return 1 }
+    }
+    // Before the first of these are the end of a file and all that mpv sets back there.
+    for h in [(LEAVING, "on_unload"), (LEAVING, "on_before_start_file"), (LOADING, "on_load")] {
+        let code = p.hook(h.0, h.1)?
+        if code < 0 { complain("${h.1}: ${mpv.reason(code)}"); return 1 }
+    }
+    let ours = "script-binding ${ui.name}"
+    run(p, ["define-section", "osc", "MBTN_LEFT $ours/press\nMBTN_LEFT_DBL $ours/press\nWHEEL_UP $ours/up\nWHEEL_DOWN $ours/down\n", "force"])?
+    run(p, ["define-section", "menu", "ESC $ours/close\n", "force"])?
+    let cwd = here(p)?
+    let list = if cwd == "" { "" } else { as_playlist(args.files) { name => std.path.join_in(std.path.host_flavor(), cwd, name) } }
+    // Refused with `--access-references=no`.
+    if (list == "" || p.command(["loadlist", list])? < 0) && args.files.len() > 0 {
+        for f in args.files {
+            // `loadlist` would block every other command until a server answers.
+            let code = if f.playlist { p.send(["loadfile"], f.path, ["append", "-1", "demuxer=playlist"])? } else { p.send(["loadfile"], f.path, ["append"])? }
+            // mpv before 0.38 has no index there.
+            if code < 0 && f.playlist { code = p.send(["loadfile"], f.path, ["append", "demuxer=playlist"])? }
+            if code < 0 { complain("${std.text.from_utf8_lossy(f.path)}: ${mpv.reason(code)}"); return 1 }
+        }
+        let start: u64 = 0
+        if args.files.len() > 1 {
+            start = number_of(p.get("playlist-start")?).to_u64()
+            if start >= args.files.len() { start = 0 }
+            // It must not count again inside a playlist among them.
+            ui.late.push(("playlist-start", "no"))
+        }
+        run(p, ["playlist-play-index", "$start"])?
+    }
+
+    loop {
+        let event = p.next(ui.wait())
+        let running = true
+        loop {
+            if event is .None || !running { break }
+            running = handle(p, mut ui, event)?
+            if running { event = p.next(0.0) }
+        }
+        played = ui.played > 0
+        if !running { break }
+        if ui.unfocused && std.sys.Clock.now() >= ui.read_at + POLL_NS { reload(p, mut ui, [])? }
+        refresh(p, mut ui)?
+    }
+    if ui.quit || ui.failed == 0 { 0 } else if ui.played == 0 { 2 } else { 3 }
+}
+
+/// The directory that relative names are in. mpv believes $PWD, which is the nicer name of a
+/// directory behind a symlink, but stays behind when a program changes the directory. "" when
+/// that is gone.
+priv fn here(p: mpv.Player) -> str needs { mpv.Lib, std.Unsafe, std.sys.Fs } fails { std.Malformed } {
+    let said = p.get("working-directory")?
+    let .Some(real) = resolved(".") else { return "" }
+    if resolved(said) == .Some(real.clone()) { said } else { real }
+}
+
+priv fn resolved(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Seconds until something is due without an event, or -1 for never. A player with the focus
+/// whose controller is hidden or held wakes up only for events.
+priv fn Ui.wait(ui: Ui) -> f64 needs { std.sys.Clock } {
+    if ui.s.fade != (if ui.shown { 1.0 } else { 0.0 }) { return 0.016 }
+    let now = std.sys.Clock.now()
+    let due: u64 = if ui.shown && !ui.held() && ui.s.theme.visibility == "auto" { ui.hide_at } else { std.u64.MAX }
+    if ui.unfocused && ui.path != "" { due = std.num.min(due, ui.read_at + POLL_NS) }
+    if due == std.u64.MAX { -1.0 } else { due.saturating_sub(now).to_f64() / 1e9 }
+}
+
+/// The pointer is using the controller, so it must not hide.
+priv fn Ui.held(ui: Ui) -> bool {
+    ui.s.press != osc.Target.None || ui.s.hit() != osc.Target.None || (ui.s.menu != osc.Target.None && ui.s.x >= 0.0)
+}
+
+priv fn Ui.show(mut ui: Ui) needs { std.sys.Clock } {
+    ui.shown = true
+    ui.hide_at = std.sys.Clock.now() + ui.hide_ns()
+}
+
+priv fn Ui.hide_ns(ui: Ui) -> u64 { (ui.s.theme.hide_delay * 1e9).to_u64() }
+
+/// Tells the user on the screen too: a player started from the desktop has no terminal.
+priv fn say(p: mpv.Player, mut ui: Ui, message: str) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    if message == ui.said { return }
+    ui.said = message.clone()
+    complain(message)
+    run(p, ["show-text", message.clone(), "6000"])?
+}
+
+/// Reads look.conf and applies what is new in it, but not over the command line at the start.
+/// False when it could not be read: then it must not be written either.
+// ponytail: read in full once a second instead of a file watch; it is a few kilobytes.
+priv fn reload(p: mpv.Player, mut ui: Ui, given: Vec<Setting>) -> bool needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    if ui.path == "" { return true }
+    ui.read_at = std.sys.Clock.now()
+    let file = try { std.sys.Fs.read_regular_bounded(ui.path, LOOK_BYTES)?.into_str()? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { "" } else {
+                say(p, mut ui, "${ui.path}: ${kind.message()}")?
+                return false
+            }
+        }
+        std.Malformed { .. } => {
+            say(p, mut ui, "${ui.path}: this is not UTF-8 text")?
+            return false
+        }
+    }
+    if file.contains("\0") {
+        say(p, mut ui, "${ui.path}: this is not UTF-8 text")?
+        return false
+    }
+    if file != ui.disk {
+        ui.disk = file.clone()
+        // Windows editors mark UTF-8 at the start.
+        adopt(p, mut ui, if file.starts_with("\u{FEFF}") { file[3..].clone() } else { file }, given)?
+    }
+    true
+}
+
+/// Applies the differences between `file` and the settings now in effect from look.conf.
+priv fn adopt(p: mpv.Player, mut ui: Ui, file: str, given: Vec<Setting>) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    let read = look.entries(file)
+    let wrong = read.1
+    // By their real names: two names of one option are one setting.
+    let entries: Vec<(str, str)> = []
+    for e in read.0 { look.keep(mut entries, real(p, e.0)?, e.1) }
+    // The lift is part of `sub-pos` now, so it must not end up in the value to go back to.
+    if look.find(entries, "sub-pos") != look.find(ui.look, "sub-pos") { lift(p, mut ui, 0.0)? }
+    // The same goes for what a grab overrides.
+    for name in ["window-dragging", "cursor-autohide"] {
+        if look.find(entries, name) != look.find(ui.look, name) { grab(p, mut ui, false)? }
+    }
+    for e in ui.look {
+        if look.find(entries, e.0) is .None {
+            put(p, e.0, look.find(ui.origin, e.0) ?? "")?
+            store(p, ui, e.0, true)?
+            if e.0 == "watch-later-options" { relist(p, mut ui, entries)? }
+        }
+    }
+    for e in entries {
+        if look.find(ui.look, e.0) == .Some(e.1.clone()) { continue }
+        if look.find(ui.origin, e.0) is .None { ui.origin.push((e.0.clone(), if e.0 == "watch-later-options" { ui.stored.clone() } else { value(p, e.0)? })) }
+        // Like mpv.conf, the file holds what `Q` need not store.
+        store(p, ui, e.0, false)?
+        if names(given, e.0) || aliased(p, given, e.0)? { continue }
+        let code = put(p, e.0, e.1)?
+        if code < 0 {
+            // For `set`, mpv has one error for every reason.
+            wrong.push(if !e.0.starts_with("ui-") && p.get("option-info/${e.0}/name")? == "" { "${e.0}: there is no such option" } else { "${e.0}=${e.1}: not a value it takes" })
+            // An older value from the file must not stay in effect.
+            put(p, e.0, look.find(ui.origin, e.0) ?? "")?
+        }
+        if e.0 == "watch-later-options" { relist(p, mut ui, entries)? }
+        // What the command line adds to a list comes on top, as it does with mpv.conf.
+        for o in given {
+            let list = list_change(o.name).0
+            if list != "" && list != "scripts" && real(p, list)? == e.0 { apply(p, o, true)? }
+        }
+    }
+    ui.look = entries
+    ui.file = file.clone()
+    ui.said = ""
+    if wrong.len() > 0 { say(p, mut ui, "look.conf: ${std.text.join(wrong, "\n")}")? }
+}
+
+/// Whether `Q` stores `name` from now on, if it is on the user's list for that.
+priv fn store(p: mpv.Player, ui: Ui, name: str, on: bool) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    if ",${ui.stored},".contains(",$name,") { run(p, ["change-list", "watch-later-options", if on { "append" } else { "remove" }, name.clone()])? }
+}
+
+/// `watch-later-options` was replaced: takes out again what `Q` must not store.
+priv fn relist(p: mpv.Player, mut ui: Ui, entries: Vec<(str, str)>) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    ui.stored = p.get("watch-later-options")?
+    for e in entries { store(p, ui, e.0, false)? }
+    if ui.lifted != 0.0 { store(p, ui, "sub-pos", false)? }
+}
+
+/// The command line sets the option `name` by another name that mpv has for it.
+priv fn aliased(p: mpv.Player, given: Vec<Setting>, name: str) -> bool needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    for o in given {
+        if real(p, o.name)? == name { return true }
+    }
+    false
+}
+
+/// The command line sets `name`, by itself or within `script-opts`.
+priv fn names(given: Vec<Setting>, name: str) -> bool {
+    for o in given {
+        if o.name == name || (o.name.starts_with("script-opt") && osc.script_opt(std.text.from_utf8_lossy(o.value), name) != "") { return true }
+    }
+    false
+}
+
+/// A choice in the Appearance menu: shows it at once and keeps it in look.conf.
+priv fn change(p: mpv.Player, mut ui: Ui, values: Vec<(u64, str)>, reset: bool) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    let readable = reload(p, mut ui, [])?
+    let file = if ui.file == "" { look.TEMPLATE } else { ui.file.clone() }
+    for v in values {
+        let name = osc.LOOK[v.0]
+        // Another name for it further down would win.
+        for e in look.entries(file).0 {
+            if e.0 != name && real(p, e.0)? == real(p, name)? { file = look.without(file, e.0) }
+        }
+        file = if reset || v.1 == "" { look.without(file, name) } else { look.with(file, name, v.1) }
+    }
+    adopt(p, mut ui, file, [])?
+    // Keys and the command line change these without the file knowing.
+    for v in values { put(p, osc.LOOK[v.0], v.1)? }
+    if readable { save(p, mut ui)? }
+}
+
+priv fn save(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.Malformed } {
+    if ui.path == "" { return }
+    try {
+        if std.path.parent_view(ui.path) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+        // A link stays a link, and its target gets the text.
+        let target = std.sys.Fs.resolve(ui.path)?
+        // The new file takes the old one's place, which would get past a write protection.
+        if std.sys.Fs.exists(target)? { std.sys.Fs.close_quiet(std.sys.Fs.open(target, .ReadWrite)?) }
+        std.sys.Fs.write_atomic(target, std.bytes.of_str(ui.file))?
+        ui.disk = ui.file.clone()
+    } catch {
+        std.sys.IoError { kind, path } => say(p, mut ui, "not saved, $path: ${kind.message()}")?
+    }
+}
+
+/// Opens look.conf in the user's editor.
+priv fn edit(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    if !reload(p, mut ui, [])? { return }
+    if ui.file == "" {
+        ui.file = look.TEMPLATE
+        save(p, mut ui)?
+    }
+    // The editor's window has to be seen.
+    run(p, ["set", "fullscreen", "no"])?
+    match std.os.target() {
+        .Windows => run(p, ["run", "notepad", ui.path.clone()])?
+        .MacOs => run(p, ["run", "open", "-t", ui.path.clone()])?
+        _ => run(p, ["run", "xdg-open", ui.path.clone()])?
+    }
+    run(p, ["show-text", "Opening ${ui.path}", "6000"])?
+}
+
+/// Takes one event into the state; false once the core shuts down.
+priv fn handle(p: mpv.Player, mut ui: Ui, event: mpv.Event) -> bool needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    match event {
+        .Shutdown => return false
+        .Loaded => {
+            ui.loaded = true
+            ui.played += 1
+        }
+        .Seeked => {
+            if ui.loaded && !looped(p)? { ui.show() }
+        }
+        .Ended(end) => {
+            match end {
+                .Quit => { ui.quit = true }
+                .Failed(why) => {
+                    if ui.loaded { ui.played -= 1 }
+                    ui.failed += 1
+                    complain(why)
+                }
+                .Finished => ()
+            }
+            ui.loaded = false
+            // The next file must not be searched for the place in this one.
+            if ui.s.press == osc.Target.Seek { ui.s.press = osc.Target.None }
+        }
+        .Hook(which, id) => {
+            if which == LEAVING { leave(p, mut ui)? } else { arrive(p, mut ui)? }
+            let code = p.proceed(id)
+            if code < 0 { complain("hook: ${mpv.reason(code)}") }
+        }
+        .Message(args) => {
+            if args.len() >= 3 && args[0] == "key-binding" { binding(p, mut ui, args[1], args[2])? }
+        }
+        .Number(id, v) => number(mut ui, id, v)
+        .Text(FOCUSED, v) => {
+            ui.unfocused = v == "no"
+            if !ui.unfocused { reload(p, mut ui, [])? }
+        }
+        .Text(SCRIPT_OPTS, v) => {
+            let read = osc.theme(v)
+            ui.s.theme = read.0
+            for i in osc.ACCENT..osc.LOOK.len() { ui.s.look[i] = osc.script_opt(v, osc.LOOK[i]) }
+            if read.1.len() > 0 { say(p, mut ui, std.text.join(read.1, "\n"))? }
+        }
+        .Text(id, v) => if id >= LOOK { ui.s.look[id - LOOK] = v.clone() } else { text(mut ui, id, v) }
+        .Unset(id) => {
+            if id == FOCUSED { ui.unfocused = true }
+            number(mut ui, id, 0.0)
+            text(mut ui, id, "")
+        }
+        .Overflow => { ui.s.press = osc.Target.None }
+        .None | .Other => ()
+    }
+    true
+}
+
+/// Until `arrive`, mpv itself may set options to what it stored about the next file.
+priv fn leave(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    ui.loading = true
+    for l in ui.late { run(p, ["set", l.0.clone(), l.1.clone()])? }
+    ui.late = []
+    lift(p, mut ui, 0.0)?
+    let kept: Vec<str> = []
+    for o in ui.given { kept.push(p.get(option_of(o))?) }
+    ui.kept = kept
+}
+
+/// Puts back what the command line said.
+// ponytail: also over options that a script gives a file with `loadfile`, which mpv lets win. The
+// two look the same from here.
+priv fn arrive(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    ui.loading = false
+    for i in 0..ui.kept.len() {
+        let name = option_of(ui.given[i])
+        if name == "options/start" {
+            // Set for this file, so that a time in a web address does not replace it either.
+            p.send(["set", "file-local-options/start"], ui.given[i].value, [])?
+        } else if p.get(name)? != ui.kept[i] {
+            run(p, ["set", name, ui.kept[i].clone()])?
+        }
+    }
+}
+
+/// The property that holds what a setting of the command line changes.
+priv fn option_of(o: Setting) -> str {
+    let list = list_change(o.name).0
+    "options/${if list == "" { o.name } else { list }}"
+}
+
+/// This seek is a loop going around: it must not bring the controller up each time.
+priv fn looped(p: mpv.Player) -> bool needs { mpv.Lib, std.Unsafe } fails { std.Malformed } {
+    if p.get("loop-file")? == "no" && p.get("ab-loop-b")? == "no" { return false }
+    let at = number_of(p.get("time-pos")?)
+    // The points may be the wrong way round, or only one of them set.
+    let start = std.f64.min(number_of(p.get("ab-loop-a")?), number_of(p.get("ab-loop-b")?))
+    at > start - 0.5 && at < start + 1.0
+}
+
+/// 0 for what is no number, as "no" and a missing value.
+priv fn number_of(v: str) -> f64 { try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => 0.0 } }
+
+priv fn number(mut ui: Ui, id: u64, v: f64) {
+    match id {
+        TIME => { ui.s.time = v }
+        CACHED => { ui.s.cached = v }
+        DURATION => { ui.s.duration = v }
+        VOLUME => { ui.s.volume = v }
+        HIDPI => { ui.s.hidpi = if v > 0.0 { v } else { 1.0 } }
+        FILE => { ui.s.playlist_at = v }
+        FILES => { ui.s.playlist_len = v }
+        FILLED => { ui.s.filled = v }
+        _ => ()
+    }
+}
+
+priv fn text(mut ui: Ui, id: u64, v: str) needs { std.sys.Stdio, std.sys.Clock } {
+    match id {
+        PAUSE => {
+            ui.s.paused = v == "yes"
+            if ui.loaded { ui.show() }
+        }
+        MUTE => { ui.s.muted = v == "yes" }
+        TITLE => { ui.s.title = v.clone() }
+        FULLSCREEN => { ui.s.fullscreen = v == "yes" }
+        LOOP => { ui.s.playlist_loops = v != "no" && v != "" }
+        SUBS_SHOWN => { ui.s.sub_shown = v == "yes" }
+        BUFFERING => { ui.s.buffering = v == "yes" }
+        FONT => { ui.s.font = v.clone() }
+        MOUSE | SIZE | TRACKS | CHAPTERS => {
+            let json = json(v)
+            if id == MOUSE { pointer(mut ui, json) }
+            if id == SIZE {
+                ui.s.w = osc.field_f64(json, "w")
+                ui.s.h = osc.field_f64(json, "h")
+            }
+            if id == TRACKS {
+                ui.s.audio = osc.tracks(json, "audio")
+                ui.s.sub = osc.tracks(json, "sub")
+            }
+            if id == CHAPTERS { ui.s.chapters = osc.chapters(json) }
+        }
+        _ => ()
+    }
+}
+
+/// What mpv gives as text for a list or a map.
+priv fn json(v: str) -> std.json.Value needs { std.sys.Stdio } {
+    try { std.json.Value.parse(if v == "" { "null" } else { v })? } catch {
+        std.json.Bad { .. } => { complain("mpv sent bad JSON: $v"); std.json.Value.Null }
+    }
+}
+
+priv fn pointer(mut ui: Ui, at: std.json.Value) needs { std.sys.Clock } {
+    if osc.field_bool(at, "hover") || ui.s.press != osc.Target.None {
+        ui.s.x = osc.field_f64(at, "x")
+        ui.s.y = osc.field_f64(at, "y")
+        ui.moved = true
+        ui.show()
+    } else if ui.s.x >= 0.0 {
+        ui.s.x = -1.0
+        ui.s.y = -1.0
+        ui.hide_at = std.sys.Clock.now() + std.num.min(LEAVE_NS, ui.hide_ns())
+    }
+}
+
+/// `state` starts with d(own), u(p), r(epeat) or p(ress without a release).
+priv fn binding(p: mpv.Player, mut ui: Ui, name: str, state: str) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    let up = state.starts_with("u")
+    if name == "press" {
+        // mpv delivers messages before property changes, so the last seen position may be stale.
+        text(mut ui, MOUSE, p.get("mouse-pos")?)
+        if up { release(p, mut ui)? } else if state.starts_with("d") { press(mut ui) }
+        // A live stream has no other place to go to.
+        if ui.s.press == osc.Target.Seek && (ui.s.duration <= 0.0 || p.get("seekable")? != "yes") { ui.s.press = osc.Target.Bar }
+    } else if !up && name != "close" && ui.s.menu == osc.Target.None {
+        let by = if name == "up" { "" } else { "-" }
+        if ui.s.hit() == osc.Target.Seek { run(p, ["seek", "${by}10"])? } else { run(p, ["add", "volume", "${by}2"])? }
+    } else if !up {
+        let first = ui.s.layout().first
+        match name {
+            "close" => { ui.s.menu = osc.Target.None }
+            "up" => { ui.s.scroll = first.saturating_sub(1) }
+            "down" => { ui.s.scroll = first + 1 }
+            _ => ()
+        }
+    }
+}
+
+priv fn press(mut ui: Ui) {
+    let target = ui.s.hit()
+    match target {
+        .Row(_) | .Pick(_, _) | .Panel | .Audio | .Sub | .Look => ()
+        _ => {
+            // Outside an open menu a press closes it, and does nothing more on the bare picture.
+            if ui.s.menu != osc.Target.None && target == osc.Target.None { target = osc.Target.Bar }
+            ui.s.menu = osc.Target.None
+        }
+    }
+    ui.s.press = target
+}
+
+/// Buttons act here, so that a press can still be taken back by moving away.
+priv fn release(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    let target = ui.s.press
+    if target == osc.Target.Seek {
+        seek(p, ui.s, "exact")?
+        // Stay at the new place until mpv reports it, instead of jumping back for a moment.
+        ui.s.time = ui.s.fraction(target) * ui.s.duration
+    }
+    ui.s.press = osc.Target.None
+    ui.moved = false
+    if ui.s.hit() != target || !ui.s.enabled(target) { return }
+    match target {
+        .Play => run(p, ["cycle", "pause"])?
+        .Previous => run(p, ["playlist-prev"])?
+        .Next => run(p, ["playlist-next"])?
+        .Mute => run(p, ["cycle", "mute"])?
+        .Fullscreen => run(p, ["cycle", "fullscreen"])?
+        .Audio | .Sub | .Look => {
+            ui.s.menu = if ui.s.menu == target { osc.Target.None } else { target }
+            ui.s.scroll = (ui.s.current(target) ?? 0).saturating_sub(3)
+        }
+        .Row(i) => {
+            let id = ui.s.entries(ui.s.menu)[i].id.clone()
+            if ui.s.menu == osc.Target.Audio {
+                run(p, ["set", "aid", id])?
+            } else {
+                if id != "no" { run(p, ["set", "sub-visibility", "yes"])? }
+                run(p, ["set", "sid", id])?
+            }
+            ui.s.menu = osc.Target.None
+        }
+        .Pick(osc.MORE, _) => {
+            ui.s.menu = osc.Target.None
+            edit(p, mut ui)?
+        }
+        .Pick(osc.RESET, _) => {
+            let base: Vec<(u64, str)> = []
+            for i in 0..ui.s.base.len() { base.push((i, ui.s.base[i].clone())) }
+            change(p, mut ui, base, true)?
+        }
+        .Pick(line, i) => change(p, mut ui, ui.s.pick(line, i), false)?
+        _ => ()
+    }
+}
+
+priv fn seek(p: mpv.Player, s: osc.State, precision: str) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    if s.duration <= 0.0 { return }
+    let percent = s.fraction(osc.Target.Seek) * 100.0
+    run(p, ["seek", std.text.fmt_f64_fixed(percent, 3), "absolute-percent+$precision"])?
+}
+
+/// Applies the state once per batch of events: drag, bindings, fade, picture.
+priv fn refresh(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock } fails { std.Malformed } {
+    if ui.moved && ui.s.press == osc.Target.Seek { seek(p, ui.s, "keyframes")? }
+    if ui.moved && ui.s.press == osc.Target.Volume {
+        if ui.s.muted { run(p, ["set", "mute", "no"])? }
+        run(p, ["set", "volume", std.text.fmt_f64_fixed(ui.s.fraction(osc.Target.Volume) * 100.0, 0)])?
+    }
+    ui.moved = false
+
+    let now = std.sys.Clock.now()
+    match ui.s.theme.visibility {
+        "always" => { ui.shown = true }
+        "never" => { ui.shown = false }
+        _ => if ui.shown && !ui.held() && now >= ui.hide_at { ui.shown = false }
+    }
+    // The track list may have changed under an open menu.
+    if !ui.shown || (ui.s.menu != osc.Target.Look && ui.s.lines() < 2) { ui.s.menu = osc.Target.None }
+
+    let menu = ui.s.menu != osc.Target.None
+    grab(p, mut ui, ui.shown && (menu || ui.held()))?
+    if menu != ui.keys {
+        ui.keys = menu
+        run(p, if menu { ["enable-section", "menu"] } else { ["disable-section", "menu"] })?
+    }
+
+    // A pause between steps must not turn the fade into a jump.
+    let ms = std.f64.min(now.saturating_sub(ui.faded_at).to_f64() / 1e6, 16.0)
+    ui.faded_at = now
+    let out = ui.s.theme.fade * 1000.0
+    // Coming is quicker than going.
+    let step = if out <= 0.0 { 1.0 } else { ms / (if ui.shown { out * 0.6 } else { out }) }
+    ui.s.fade = std.f64.clamp(ui.s.fade + (if ui.shown { step } else { -step }), 0.0, 1.0)
+
+    let visible = ui.shown || ui.s.fade > 0.0
+    if visible != ui.watching {
+        ui.watching = visible
+        // These change with every frame: watch them only while they are on screen.
+        for w in [(TIME, "time-pos"), (CACHED, "demuxer-cache-time")] {
+            let code = if visible { p.observe(w.0, w.1, mpv.NUMBER)? } else { p.unobserve(w.0) }
+            if code < 0 { complain("${w.1}: ${mpv.reason(code)}") }
+        }
+    }
+    let sized = ui.s.w > 0.0 && ui.s.h > 0.0
+    if sized {
+        if !ui.loading { lift(p, mut ui, if ui.whole { ui.s.lift().round() } else { ui.s.lift() })? }
+        let font = ui.s.face()
+        // mpv measures in pixels with a margin, so letters must be large on the screen, and in a
+        // tiny window none are.
+        if font != ui.measured && ui.s.w >= 320.0 && ui.s.h >= 180.0 {
+            let ratio = ui.s.h / ui.s.w
+            let wide = p.measure(osc.specimen(font, "Handgloves 0123456789"), (1200.0 * ratio).to_u64())?.0
+            let high = p.measure(osc.specimen(font, "dg"), (150.0 * std.f64.max(1.0, ratio)).to_u64())?.1
+            ui.s.letter = osc.letter((wide, high))
+            ui.measured = font
+        }
+    }
+    let ass = if sized { ui.s.draw() } else { "" }
+    if ass != ui.drawn {
+        let code = p.overlay(ass, ui.s.layout().h.to_u64())?
+        if code < 0 { complain("osd-overlay: ${mpv.reason(code)}") }
+        ui.drawn = ass
+    }
+}
+
+/// Takes the mouse from mpv, or gives it back.
+priv fn grab(p: mpv.Player, mut ui: Ui, on: bool) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    if on == ui.grabbed { return }
+    ui.grabbed = on
+    if on {
+        ui.dragging = p.get("window-dragging")?
+        ui.cursor = p.get("cursor-autohide")?
+    }
+    run(p, if on { ["enable-section", "osc"] } else { ["disable-section", "osc"] })?
+    // mpv would otherwise move the window on a press, and hide a resting pointer.
+    run(p, ["set", "window-dragging", if on { "no" } else { ui.dragging.clone() }])?
+    run(p, ["set", "cursor-autohide", if on { "no" } else { ui.cursor.clone() }])?
+}
+
+/// Keeps subtitles above the controller. The step is relative, so keys that move subtitles still work.
+priv fn lift(p: mpv.Player, mut ui: Ui, wanted: f64) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    if wanted == ui.lifted { return }
+    if ui.lifted == 0.0 {
+        // Subtitles the user keeps in the upper half are not in the way.
+        if number_of(p.get("sub-pos")?) < 50.0 { return }
+        store(p, ui, "sub-pos", false)?
+    }
+    run(p, ["add", "sub-pos", std.text.fmt_f64_fixed(ui.lifted - wanted, 2)])?
+    ui.lifted = wanted
+    if wanted == 0.0 && look.find(ui.look, "sub-pos") is .None { store(p, ui, "sub-pos", true)? }
+}
+
+priv fn run(p: mpv.Player, args: [str]) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    let code = p.command(args)?
+    if code < 0 { complain("${args[0]}: ${mpv.reason(code)}") }
+}

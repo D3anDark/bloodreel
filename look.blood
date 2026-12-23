@@ -1,0 +1,224 @@
+namespace look
+
+// The text of look.conf: the one file that holds the player's appearance. People edit it by
+// hand and the Appearance menu writes to it, so every change keeps the other lines as they are.
+
+/// The font of the texts and the subtitles. Families that the system has by itself look better
+/// than what the generic `sans-serif` turns into.
+pub const FONT: str = match std.os.target() {
+    .Windows => "Segoe UI"
+    .MacOs => "Helvetica Neue"
+    _ => "Noto Sans"
+}
+
+/// What a new look.conf says. The lines hold the defaults, commented out.
+pub const TEMPLATE: str = """
+    # The look of blood-mpv.
+    #
+    # Remove the # in front of a line, change its value and save: a running player
+    # shows the change within a second. Put the # back to return to the default.
+    # The Appearance menu (the gear in the player) writes to this file as well. Its reset
+    # returns these to the default and nothing else: ui-style, ui-accent, ui-scale,
+    # sub-scale, sub-bold, sub-color, sub-back-color, sub-border-style, sub-outline-size,
+    # sub-shadow-offset, sub-ass-override.
+    #
+    # Colors are RRGGBB, or AARRGGBB to set the opacity too: 00 is clear, FF is solid.
+
+
+    # ---- Controls ----
+
+    # A ready-made look: default, compact, minimal, cozy or retro. Each line below
+    # changes it further; the values shown are those of the default look.
+    #ui-style=default
+
+    # Progress, and the mark on the chosen track.
+    #ui-accent=F0384A
+
+    # Icons and text.
+    #ui-text=FFFFFF
+
+    # Background of the menus.
+    #ui-panel=F51C1C20
+
+    # Shade behind the bar and the title. With ui-bevel, and so in retro, the bar has the
+    # color of ui-panel instead.
+    #ui-shade=CC000000
+
+    # Size of everything, 0.5 to 3: 1 is the size that the look has by itself.
+    #ui-scale=1
+
+    # Corners: 0 is square, 1 is round, 2 is rounder still.
+    #ui-round=1
+
+    # Thickness of the seek line, 1 to 12.
+    #ui-line=4
+
+    # 2 puts the seek line above the buttons, 1 between them.
+    #ui-rows=2
+
+    # Solid surfaces with raised and sunken edges, as retro has them: yes or no.
+    #ui-bevel=no
+
+    # Font of the controls. Empty is the look's own: Arial for retro, for the
+    # others the osd-font below.
+    #ui-font=
+
+    # Seconds without movement until the controls hide.
+    #ui-hide-delay=1.5
+
+    # Seconds the controls take to fade out. 0 turns the animation off.
+    #ui-fade=0.22
+
+    # auto, always or never.
+    #ui-visibility=auto
+
+    # Buttons to leave out: none, or names joined by + like previous+next. Names: play,
+    # previous, next, mute, volume, audio, sub, look, fullscreen.
+    #ui-hide=none
+
+    # Font and size of the texts, and the size of messages.
+    #osd-font=$FONT
+    #osd-font-size=24
+
+
+    # ---- Subtitles ----
+
+    #sub-scale=1
+    #sub-font=$FONT
+    #sub-font-size=38
+    #sub-bold=no
+    #sub-italic=no
+    #sub-spacing=0
+    #sub-color=FFFFFFFF
+
+    # outline-and-shadow, or background-box for a box in the color of sub-back-color.
+    #sub-border-style=outline-and-shadow
+    #sub-back-color=AF000000
+    #sub-outline-color=FF000000
+    #sub-outline-size=1.65
+
+    # Length of the shadow; with background-box, the space around the text.
+    #sub-shadow-offset=0
+
+    # Height on the picture: 100 is the bottom, 0 the top.
+    #sub-pos=100
+
+    # Subtitles can bring a style of their own. force puts yours over it, scale only
+    # your size.
+    #sub-ass-override=scale
+
+
+    # Any other mpv option works here too, one name=value per line: see man mpv. Only the
+    # names ending in -append, -add and the like do not.
+    """
+
+/// The settings in effect, the last one of a name, and a message for each line that is none.
+pub fn entries(file: str) -> (Vec<(str, str)>, Vec<str>) {
+    let out: Vec<(str, str)> = []
+    let wrong: Vec<str> = []
+    let n: u64 = 0
+    for line in std.text.lines(file) {
+        n += 1
+        let line = std.text.trim(line)
+        if line == "" || line.starts_with("#") { continue }
+        let name = name_of(line)
+        if name == "" { wrong.push("line $n: expected name=value"); continue }
+        keep(mut out, name, value_of(line).0)
+    }
+    (out, wrong)
+}
+
+/// Sets `name` among the settings, once.
+pub fn keep(mut settings: Vec<(str, str)>, name: str, value: str) {
+    for i in 0..settings.len() {
+        if settings[i].0 == name {
+            settings[i].1 = value.clone()
+            return
+        }
+    }
+    settings.push((name.clone(), value.clone()))
+}
+
+/// The value of `name`, or none.
+pub fn find(entries: Vec<(str, str)>, name: str) -> Option<str> {
+    for e in entries {
+        if e.0 == name { return .Some(e.1.clone()) }
+    }
+    .None
+}
+
+/// The file with `name` set: in its own line, else in the commented default, else at the end. Any
+/// other commented line is something the user keeps there.
+pub fn with(file: str, name: str, value: str) -> str {
+    let default = default_of(name)
+    let lines = std.text.lines(file)
+    let at: Option<u64> = .None
+    let active = false
+    for i in 0..lines.len() {
+        let line = std.text.trim(lines[i])
+        if name_of(line) == name {
+            at = .Some(i)
+            active = true
+        } else if !active && default != "" && std.text.trim(before(line, " #")) == default {
+            at = .Some(i)
+        }
+    }
+    let out = ""
+    for i in 0..lines.len() {
+        out.push(if at == .Some(i) { "$name=$value${value_of(lines[i]).1}" } else { lines[i].clone() })
+        out.push("\n")
+    }
+    if at is .None { out.push("$name=$value\n") }
+    out
+}
+
+/// The file with `name` back at its default, which the commented line shows again.
+pub fn without(file: str, name: str) -> str {
+    let default = default_of(name)
+    let out = ""
+    for line in std.text.lines(file) {
+        if name_of(std.text.trim(line)) != name { out.push("$line\n") } else if default != "" { out.push("$default${value_of(line).1}\n") }
+    }
+    out
+}
+
+/// The commented line that shows the default of `name`, or "".
+priv fn default_of(name: str) -> str {
+    for line in std.text.lines(TEMPLATE) {
+        if line.starts_with("#$name=") { return line.clone() }
+    }
+    ""
+}
+
+/// The name in a `name=value` line, or "" when it is none.
+priv fn name_of(line: str) -> str {
+    if line.starts_with("#") || !line.contains("=") { "" } else { std.text.trim(before(line, "=")) }
+}
+
+/// The value in a `name=value` line, and what stands behind it: as in mpv.conf, quotes may be
+/// around a value and a comment after it.
+priv fn value_of(line: str) -> (str, str) {
+    let text = std.text.trim(after(line, "="))
+    // A tab separates a comment too, and a value starting with # is a color unless a space follows.
+    let flat = text.replace("\t", " ")
+    let value = if flat.starts_with("# ") { "" } else { std.text.trim(text[..before(flat, " #").len()]).clone() }
+    let rest = text[value.len()..].clone()
+    for quote in ["\"", "'"] {
+        if !text.starts_with(quote) { continue }
+        value = before(text[1..].clone(), quote)
+        rest = after(text[1..].clone(), quote)
+    }
+    let comment = std.text.trim(rest)
+    (value, if comment.starts_with("#") { " $comment" } else { "" })
+}
+
+/// The part of `s` before the first `sep`, or all of it.
+pub fn before(s: str, sep: str) -> str {
+    try { std.text.split_once(s, sep)?.before.clone() } catch { std.NotFound { .. } => s.clone() }
+}
+
+/// The part of `s` after the first `sep`, or "".
+pub fn after(s: str, sep: str) -> str {
+    let at = before(s, sep).len()
+    if at == s.len() { "" } else { s[at + sep.len()..].clone() }
+}
