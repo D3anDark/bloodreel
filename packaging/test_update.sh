@@ -37,7 +37,9 @@ expect "no update: " --update
 feed "$2" 0000
 expect "its checksum is wrong" --update
 test ! -e "$store/v9.9.9"
-feed "$2" "$(shasum -a 256 "$2" | cut -d ' ' -f 1)"
+# Git for Windows has no shasum on its path.
+sum=$(if command -v sha256sum >/dev/null; then sha256sum "$2"; else shasum -a 256 "$2"; fi)
+feed "$2" "${sum%% *}"
 expect "v9.9.9 is ready for the next start" --update
 expect "v9.9.9 is the newest version" --update
 play
