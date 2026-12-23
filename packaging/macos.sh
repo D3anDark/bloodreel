@@ -1,0 +1,45 @@
+#!/bin/sh
+# Packs ./$NAME into dist/$NAME-arm64.dmg, with the libmpv of Homebrew and all it needs.
+# Needs: brew install mpv dylibbundler
+set -eu
+brew=$(brew --prefix)
+tmp=$(mktemp -d)
+app="$tmp/dmg/$NAME.app/Contents"
+mkdir -p dist "$app/MacOS" "$app/Resources/vulkan/icd.d" "$app/Frameworks"
+cp "$NAME" "$app/MacOS/$NAME"
+cp LICENSE packaging/NOTICE.txt "$app/Resources/"
+sips -s format icns packaging/icon.png --out "$app/Resources/icon.icns" >/dev/null
+cat > "$app/Info.plist" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>$NAME</string>
+    <key>CFBundleIconFile</key><string>icon</string>
+    <key>CFBundleIdentifier</key><string>io.github.D3anDark.$NAME</string>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.0.1</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+END
+
+# The Vulkan loader opens MoltenVK by itself, through the .json in the bundle.
+cp "$brew/lib/libMoltenVK.dylib" "$app/Frameworks/"
+chmod u+w "$app/Frameworks/libMoltenVK.dylib"
+sed 's|"library_path" *: *"[^"]*"|"library_path": "../../../Frameworks/libMoltenVK.dylib"|' \
+    "$brew/etc/vulkan/icd.d/MoltenVK_icd.json" > "$app/Resources/vulkan/icd.d/MoltenVK_icd.json"
+dylibbundler -b -x "$app/MacOS/$NAME" -x "$app/Frameworks/libMoltenVK.dylib" -s "$brew/lib" \
+    -d "$app/Frameworks" -p @executable_path/../Frameworks/ </dev/null
+
+# Nothing in the bundle may still point into Homebrew.
+if otool -L "$app/MacOS/$NAME" "$app"/Frameworks/* | grep "^[[:space:]].*$brew"; then exit 1; fi
+codesign --force --sign - "$app"/Frameworks/*
+codesign --force --sign - "$tmp/dmg/$NAME.app"
+codesign --verify --deep --strict "$tmp/dmg/$NAME.app"
+ln -s /Applications "$tmp/dmg/Applications"
+hdiutil create -quiet -volname "$NAME" -srcfolder "$tmp/dmg" -format UDZO -ov "dist/$NAME-arm64.dmg"
+rm -r "$tmp"

@@ -77,6 +77,21 @@ the IR on another Linux and link on Alpine (`apk add clang lld musl-dev gcc mpv-
 `mpv.lib`: copy `libmpv.dll.a` of a libmpv development archive to that name and put its directory in
 `LIB`; `libmpv-2.dll` goes next to the program.
 
+## Packages
+
+`.github/workflows/build.yml` builds all three on every push that changes more than text.
+
+| File | Needs | libmpv inside |
+|---|---|---|
+| `blood-mpv-x86_64.AppImage` | a Linux desktop with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) | 0.37.0, Ubuntu's |
+| `blood-mpv-windows-x64` | Windows 10 or 11. Keep `libmpv-2.dll` next to the exe | 0.42.0, mpv's own LGPL build |
+| `blood-mpv-arm64.dmg` | macOS 15 on Apple silicon | Homebrew's current one |
+
+On Windows `blood-mpv.exe` opens no console; `blood-mpv.com` is the same program for the terminal.
+
+Neither the exe nor the app is signed by a known developer. SmartScreen and Gatekeeper will warn; on
+macOS allow the app in System Settings, Privacy & Security.
+
 ## Where it was run
 
 | System | State |
@@ -110,25 +125,3 @@ the IR on another Linux and link on Alpine (`apk add clang lld musl-dev gcc mpv-
   versions as well.
 - Before mpv 0.39 a subtitle background needs only `sub-back-color`; names with `sub-outline-` are
   translated to the `sub-border-` of that time.
-
-## Measured against mpv
-
-![mpv on the left, blood-mpv on the right](../screenshots/mpv-vs-blood-mpv.jpg)
-
-mpv 0.41.0 and the same libmpv on Fedora 45 (i5-13400F, RTX 4060 Ti), `--no-config`, a 1080p clip at
-60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of four runs, start times of
-twenty, order rotated. Decoding and drawing are the same code in both; only the controller differs.
-
-| | mpv | `mpv --osc=no` | blood-mpv | blood-mpv, Retro |
-|---|---|---|---|---|
-| Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
-| Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
-| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 |
-| Memory (Pss), MB | 413 | 397 | 410 | 405 |
-| Dropped frames | 0 | 0 | 0 | 0 |
-| Start, first frame and exit, no window, ms | 634 | 619 | 616 | |
-| The same with a window, ms | 1650 | 1642 | 1670 | |
-| Program, MB | 3.11 | 3.11 | 0.72 + 3.10 libmpv | |
-
-Memory varied by up to 15 MB and the windowed start by over 180 ms between runs of the same program, so
-the differences in those two rows are within the noise.

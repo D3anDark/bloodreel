@@ -1,3 +1,5 @@
 .blood/
 /blood-mpv
 *.exe
+/dist/
+/ir/

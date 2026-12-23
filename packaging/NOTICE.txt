@@ -1,0 +1,12 @@
+The player's own code is under the MIT license (LICENSE).
+
+This package also contains libmpv, FFmpeg and the libraries they need. They are separate works under
+their own licenses:
+
+  Windows          libmpv built by the mpv project, LGPL 2.1 or later (LICENSE.LGPL)
+  Linux, AppImage  libraries from Ubuntu 24.04, whose mpv and FFmpeg are under the GPL
+                   (each text in usr/share/doc; ./FILE.AppImage --appimage-extract shows them)
+  macOS            libraries from Homebrew, whose mpv and FFmpeg are under the GPL
+
+Sources: https://github.com/mpv-player/mpv, https://ffmpeg.org, https://packages.ubuntu.com/noble,
+https://github.com/Homebrew/homebrew-core

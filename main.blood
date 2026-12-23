@@ -2,6 +2,7 @@ namespace app
 
 const USAGE: str = """
     usage: blood-mpv [--option[=value] | --no-option]... [--] FILE|URL...
+           blood-mpv     opens a window that waits for dropped files
 
     Plays files through libmpv with an on-screen controller written in Blood.
     Options are mpv's own (man mpv) and are passed through unchanged. Keys are mpv's
@@ -57,6 +58,7 @@ const CACHED: u64 = 19
 const FOCUSED: u64 = 20
 const SCRIPT_OPTS: u64 = 21
 const FONT: u64 = 22
+const IDLE: u64 = 23
 /// The first of `osc.LOOK`; the others follow.
 const LOOK: u64 = 100
 
@@ -99,6 +101,14 @@ pub fn parse(argv: Vec<std.bytes.Bytes>) -> Args fails { BadArg } {
             if o.name != "playlist" { out.settings.push(o); continue }
             if o.bare { fail BadArg { arg } }
             out.files.push(Item { path: o.value, playlist: true })
+        }
+    }
+    // Started from a desktop: without a window there would be nothing to see.
+    if argv.len() == 0 {
+        for name in ["--idle", "--force-window"] {
+            let raw = std.bytes.Bytes.new()
+            raw.push_str("$name=yes")
+            out.settings.push(setting(raw)?)
         }
     }
     out
@@ -476,7 +486,7 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
     ui.s.look = ui.s.base.clone()
     reload(p, mut ui, args.settings)?
 
-    let watched: [(u64, str, i32); 20] = [
+    let watched: [(u64, str, i32); 21] = [
         (DURATION, "duration", mpv.NUMBER), (VOLUME, "volume", mpv.NUMBER), (PAUSE, "pause", mpv.TEXT)
         (MUTE, "mute", mpv.TEXT), (TITLE, "media-title", mpv.TEXT), (MOUSE, "mouse-pos", mpv.TEXT)
         (SIZE, "osd-dimensions", mpv.TEXT), (TRACKS, "track-list", mpv.TEXT), (CHAPTERS, "chapter-list", mpv.TEXT)
@@ -484,7 +494,7 @@ priv fn play(args: Args, dir: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.St
         (FILE, "playlist-pos-1", mpv.NUMBER), (FILES, "playlist-count", mpv.NUMBER), (LOOP, "loop-playlist", mpv.TEXT)
         (SUBS_SHOWN, "sub-visibility", mpv.TEXT), (BUFFERING, "paused-for-cache", mpv.TEXT)
         (FILLED, "cache-buffering-state", mpv.NUMBER), (FOCUSED, "focused", mpv.TEXT)
-        (SCRIPT_OPTS, "script-opts", mpv.TEXT), (FONT, "osd-font", mpv.TEXT)
+        (SCRIPT_OPTS, "script-opts", mpv.TEXT), (FONT, "osd-font", mpv.TEXT), (IDLE, "idle-active", mpv.TEXT)
     ]
     for w in watched {
         let code = p.observe(w.0, w.1, w.2)?
@@ -863,6 +873,7 @@ priv fn text(mut ui: Ui, id: u64, v: str) needs { std.sys.Stdio, std.sys.Clock }
         LOOP => { ui.s.playlist_loops = v != "no" && v != "" }
         SUBS_SHOWN => { ui.s.sub_shown = v == "yes" }
         BUFFERING => { ui.s.buffering = v == "yes" }
+        IDLE => { ui.s.idle = v == "yes" }
         FONT => { ui.s.font = v.clone() }
         MOUSE | SIZE | TRACKS | CHAPTERS => {
             let json = json(v)

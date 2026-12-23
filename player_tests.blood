@@ -98,6 +98,7 @@ test "fraction clamps, and survives an empty rectangle" {
 test "drawing an empty or extreme state does not trap" {
     assert State {}.draw() == ""
     assert State { fade: 1.0 }.draw().len() > 0
+    assert State { w: 1280.0, h: 720.0, idle: true }.draw().contains("Drop a video here")
     let s = sample(1.0, 1.0)
     s.fullscreen = true
     s.menu = Target.Sub
@@ -389,6 +390,12 @@ test "options and files" {
     assert a.settings[2].name == "title" && a.settings[2].value.to_str()? == "a=b"
     assert a.settings[3].name == "sub-file" && a.settings[3].value.to_str()? == ""
     assert a.files[1].path.to_str()? == "-" && a.files[2].path.to_str()? == "--odd.mkv"
+}
+
+test "without arguments a window waits for files" {
+    let a = parse([])?
+    assert !a.help && a.files.len() == 0 && names(a.settings, "idle") && names(a.settings, "force-window")
+    assert parse(argv(["--fs"]))?.settings.len() == 1
 }
 
 test "file names fit a pattern as on Windows" {

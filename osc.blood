@@ -60,6 +60,8 @@ pub struct State {
     fullscreen: bool = false
     /// Playback waits for the cache, `filled` percent of it is there.
     buffering: bool = false
+    /// Nothing to play, the window waits for files.
+    idle: bool = false
     filled: f64 = 0.0
     time: f64 = 0.0
     duration: f64 = 0.0
@@ -424,10 +426,11 @@ pub fn State.draw(s: State) -> str {
         s.bar(l, mut c)
         if l.rows > 0 { s.panel(l, mut c) }
     }
-    if s.buffering {
+    let note = if s.idle { "Drop a video here" } else if s.buffering { "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%" } else { "" }
+    if note != "" {
         c.fade = 1.0
-        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 120.0, y: l.h / 2.0 - 32.0, w: 240.0, h: 64.0 }, true, s.theme.panel, 0.0) }
-        c.text(l.w / 2.0, l.h / 2.0, 5, 28.0, 1.0, "", "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%")
+        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 140.0, y: l.h / 2.0 - 32.0, w: 280.0, h: 64.0 }, true, s.theme.panel, 0.0) }
+        c.text(l.w / 2.0, l.h / 2.0, 5, 28.0, 1.0, "", note)
     }
     c.out
 }

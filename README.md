@@ -16,29 +16,45 @@ the controls, menus and settings are written in Blood.
 - reading and saving settings
 - building the same code for several systems
 
-## Result
+## Benchmarks
 
-Blood was enough to write the whole player. Compared with mpv 0.41.0 on one Fedora machine:
+Blood was enough to write the whole player, and in practice it ties with mpv: decoding and drawing are
+the same code (libmpv) in both, only the controller differs.
 
-| | mpv | blood-mpv |
-|---|---|---|
-| Dropped frames | 0 | 0 |
-| Million instructions/s while playing | 1858 | 1847 |
-| Memory, MB | 413 | 410 |
-| Start with a window, ms | 1650 | 1670 |
+| | mpv | `mpv --osc=no` | blood-mpv | blood-mpv, Retro |
+|---|---|---|---|---|
+| Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
+| Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
+| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 |
+| Memory (Pss), MB | 413 | 397 | 410 | 405 |
+| Dropped frames | 0 | 0 | 0 | 0 |
+| Start, first frame and exit, no window, ms | 634 | 619 | 616 | |
+| The same with a window, ms | 1650 | 1642 | 1670 | |
+| Program, MB | 3.11 | 3.11 | 0.72 + 3.10 libmpv | |
 
-In practice a tie: both use the same playback engine. [How it was measured](docs/details.md#measured-against-mpv)
+Memory varied by up to 15 MB and the windowed start by over 180 ms between runs of the same program, so
+the differences in those two rows are within the noise.
+
+Setup: mpv 0.41.0 and the same libmpv on Fedora 45 (i5-13400F, RTX 4060 Ti), `--no-config`, a 1080p clip
+at 60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of four runs, start times of
+twenty, order rotated. One machine only.
+
+![mpv on the left, blood-mpv on the right](screenshots/mpv-vs-blood-mpv.jpg)
 
 ## Try it
 
-You need Blood 0.0.19, Clang and LLD 16 or newer, and libmpv
+**Ready-made:** the newest green run under [Actions](../../actions/workflows/build.yml) has an AppImage,
+a Windows folder with the exe, and a dmg. GitHub keeps them for 30 days and wants you signed in.
+[What to know about each](docs/details.md#packages)
+
+**From source:** you need Blood 0.0.19, Clang and LLD 16 or newer, and libmpv
 ([packages for each system](docs/details.md#building)).
 
     blood test
     blood build app.main -o blood-mpv
     ./blood-mpv film.mkv
 
-Move the pointer to see the controls. The gear changes the look and the subtitles. Keys are mpv's:
+Without a file it opens a window and waits for one to be dropped. Move the pointer to see the controls. The gear changes the look and the subtitles. Keys are mpv's:
 space pauses, the arrows seek, `f` is full screen, `q` quits.
 
 ## What works
@@ -55,9 +71,14 @@ space pauses, the arrows seek, `f` is full screen, `q` quits.
 
 - Some of mpv's command line is missing, for example `--version` and `--list-options`.
 - After SIGINT or SIGTERM the exit status is 0.
-- No releases, no support.
+- No releases, no support. The packages are not signed.
 
 Settings, `look.conf` and all differences from mpv: [docs/details.md](docs/details.md).
+
+## License
+
+[MIT](LICENSE) for the code of this repository. The packages also hold libmpv, FFmpeg and other
+libraries under the LGPL and GPL: [packaging/NOTICE.txt](packaging/NOTICE.txt).
 
 The picture in the screenshots is the KDE wallpaper "Mountain" by Andy Betts,
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); the screenshots are under the same license.
