@@ -16,7 +16,8 @@ A small video player written in [Blood](https://github.com/anomalyco/blood), on 
 
 ![The five looks](screenshots/looks.jpg)
 
-*Five looks: Default, Compact, Minimal, Cozy and Retro.*
+*Five looks: Default, Compact, Minimal, Cozy and Retro. The title bar belongs to the look. Last: the
+empty window in December.*
 
 libmpv plays the video. The controls, menus and settings are written in Blood. That tests calling a C
 library, drawing a user interface over the video, reading and saving settings, and building the same
@@ -33,6 +34,9 @@ Take the file for your system from the newest entry under [**Releases**](../../r
 | macOS | `bloodreel-arm64.dmg` | macOS 15, Apple silicon |
 
 The packages are not signed, so Windows and macOS will warn. [More about each package](docs/details.md#packages)
+
+From `v0.0.2` on, Bloodreel updates itself: it looks for a new release once a day and uses it from the
+next start. [How that works, and how to turn it off](docs/details.md#updates)
 
 ## Use
 
@@ -92,7 +96,7 @@ blood build app.main -o bloodreel
 
 Known limits:
 
-- Some of mpv's command line is missing, for example `--version` and `--list-options`.
+- Some of mpv's command line is missing, for example `--list-options`.
 - After SIGINT or SIGTERM the exit status is 0.
 - There is no support.
 

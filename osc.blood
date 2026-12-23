@@ -41,6 +41,8 @@ pub struct Theme {
     visibility: str = "auto"
     /// The Santa hat on the logo: "auto" is all of December, else "yes" or "no".
     hat: str = "auto"
+    /// Look for a newer version once a day.
+    update: bool = true
     hidden: Vec<Target> = []
 }
 
@@ -978,6 +980,10 @@ pub fn theme(opts: str) -> (Theme, Vec<str>) {
                 t.hat = v.clone()
                 true
             }
+            "ui-update" => if v != "yes" && v != "no" { false } else {
+                t.update = v == "yes"
+                true
+            }
             "ui-hide" => read_targets(v, mut t.hidden)
             _ => { wrong.push("$name: there is no such setting"); continue }
         }
@@ -1000,6 +1006,7 @@ priv fn expected(name: str) -> str {
         "ui-fade" => "expected seconds from 0 to 5"
         "ui-visibility" => "expected auto, always or never"
         "ui-hat" => "expected auto, yes or no"
+        "ui-update" => "expected yes or no"
         "ui-hide" => "expected none, or names joined by + out of play previous next mute volume audio sub look fullscreen minimize maximize close"
         _ => "expected a color as RRGGBB or AARRGGBB"
     }

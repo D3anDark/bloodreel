@@ -33,6 +33,7 @@ jobs:
           sudo apt-get install -qq -y clang lld libmpv-dev
           packaging/blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: perl -pi -e 's/"v0\.0\.0"/"$ENV{VERSION}"/ if /^pub const VERSION/' update.blood
       - run: blood check
       - run: blood lint
       - run: blood test
@@ -40,6 +41,8 @@ jobs:
       - run: packaging/linux.sh
       - name: Play 30 frames with the package
         run: APPIMAGE_EXTRACT_AND_RUN=1 timeout 60 "dist/$NAME-x86_64.AppImage" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc
+      - name: Update the package to itself
+        run: APPIMAGE_EXTRACT_AND_RUN=1 timeout 300 packaging/test_update.sh "dist/$NAME-x86_64.AppImage" "dist/$NAME-x86_64.AppImage"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: dist/${{ env.NAME }}-x86_64.AppImage
@@ -66,6 +69,10 @@ jobs:
       - run: packaging/windows.sh
       - name: Play 30 frames in the terminal
         run: timeout 60 "dist/$NAME.com" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc
+      - name: Update the package to itself
+        run: |
+          /c/Windows/System32/tar.exe -a -cf "$NAME-windows-x64.zip" -C dist .
+          timeout 300 packaging/test_update.sh "dist/$NAME.com" "$NAME-windows-x64.zip"
       - name: Open a window and take a picture of it
         shell: pwsh
         run: |
@@ -100,6 +107,7 @@ jobs:
           packaging/blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "LIBRARY_PATH=$(brew --prefix)/lib" >> "$GITHUB_ENV"
+      - run: perl -pi -e 's/"v0\.0\.0"/"$ENV{VERSION}"/ if /^pub const VERSION/' update.blood
       - run: blood test
       - run: BLOOD_CPU=generic blood build app.main -o "$NAME"
       - run: packaging/macos.sh
@@ -109,6 +117,8 @@ jobs:
           cp -R "$RUNNER_TEMP/dmg/Bloodreel.app" "$RUNNER_TEMP/"
           hdiutil detach -quiet "$RUNNER_TEMP/dmg"
           perl -e 'alarm 60; exec @ARGV' "$RUNNER_TEMP/Bloodreel.app/Contents/MacOS/$NAME" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc
+      - name: Update the package to itself
+        run: packaging/test_update.sh "$RUNNER_TEMP/Bloodreel.app/Contents/MacOS/$NAME" "dist/$NAME-arm64.dmg"
       - name: Open a window and take a picture of it
         run: |
           # The graphics driver of these virtual machines crashes on Metal heaps, with mpv too.

@@ -1,0 +1,34 @@
+namespace update
+
+test "versions compare by number" {
+    assert rank("v0.0.10") > rank("v0.0.9") && rank("v0.1.0") > rank("v0.0.999999") && rank("v1.0.0") > rank("v0.9.9")
+    for bad in ["0.0.1", "v0.0", "v0.0.1.2", "v0.0.01", "v0.0.x", "v0.0.-1", "v0.0.1000000", "v0.0.1-rc1", "new", ""] { assert rank(bad) == 0 }
+}
+
+test "the newest release with a checked package wins" {
+    let list = """
+        [{"tag_name":"v0.0.9","draft":false,"assets":[{"name":"a","digest":"sha256:99","browser_download_url":"u9"}]},
+         {"tag_name":"v0.0.10","draft":false,"prerelease":true,"assets":[{"name":"b","digest":"sha256:1","browser_download_url":"no"},{"name":"a","digest":"sha256:10","browser_download_url":"u10"}]},
+         {"tag_name":"v0.0.11","draft":false,"assets":[{"name":"a","digest":null,"browser_download_url":"u11"}]},
+         {"tag_name":"v0.0.12","draft":true,"assets":[{"name":"a","digest":"sha256:12","browser_download_url":"u12"}]},
+         {"tag_name":"v0.0.13","draft":false,"assets":[]}]
+        """
+    let .Some(r) = newest(list, "a", rank("v0.0.8"))? else { assert false }
+    assert r.version == "v0.0.10" && r.url == "u10" && r.digest == "10"
+    assert newest(list, "a", rank("v0.0.10"))? is .None
+    assert newest("[]", "a", 0)? is .None && newest("{\"message\":\"Not Found\"}", "a", 0)? is .None
+}
+
+test "a version that did not survive its start is skipped for a day" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        std.r#test.with_temp_dir("bloodreel") { dir =>
+            for v in ["v0.0.2", "v0.0.10", "v0.0.9", "new", "old"] { std.sys.Fs.make_dir_all(std.path.join(dir, v))? }
+            assert versions(dir) == ["v0.0.10", "v0.0.9", "v0.0.2"]
+            assert successor(dir, "v0.0.1") == "v0.0.10" && successor(dir, "v0.0.10") == ""
+            let mark = marker(dir, "v0.0.10")
+            std.sys.write_text(mark, "")?
+            assert successor(dir, "v0.0.1") == "v0.0.10"
+            assert age(mark) < DAY_NS && age(marker(dir, "v0.0.9")) == std.i64.MAX
+        }?
+    }
+}

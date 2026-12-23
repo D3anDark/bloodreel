@@ -79,6 +79,9 @@ pub const TEMPLATE: str = """
     # The hat on the logo of the empty window: auto is all of December, or yes or no.
     #ui-hat=auto
 
+    # Look for a newer Bloodreel once a day and use it from the next start: yes or no.
+    #ui-update=yes
+
     # The title bar follows the look. To have that of the desktop instead, use
     # border=yes on Linux, or title-bar=yes on Windows.
 

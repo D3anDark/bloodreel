@@ -2,7 +2,7 @@ Package {
     name: "bloodreel"
     entry: "app.main"
     ffi: Ffi {
-        symbols: ["mpv_*", "malloc", "free", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "PostMessageW", "NSApplication", "sharedApplication", "run"]
+        symbols: ["mpv_*", "malloc", "free", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "PostMessageW", "NSApplication", "sharedApplication", "run", "execve"]
         linux: Link { libs: ["mpv"] }
         macos: Link { libs: ["mpv"], frameworks: ["AppKit"] }
         windows: Link { libs: ["mpv", "user32"] }

@@ -38,6 +38,8 @@ A light look, for example:
 | `ui-hide-delay`, `ui-fade` | seconds until the controls hide, and to fade | 1.5, 0.22 |
 | `ui-visibility` | `auto`, `always`, `never` | auto |
 | `ui-hide` | buttons to leave out, like `previous+next` | none |
+| `ui-hat` | the Santa hat on the logo of the empty window: `auto` (all of December), `yes`, `no` | auto |
+| `ui-update` | look for a [new version](#updates) once a day: `yes`, `no` | yes |
 | `sub-*`, `osd-*` | any mpv option: font, size, position, colors, box | |
 
 All of them work on the command line too (`--ui-scale=1.3`) and win over the file there; a name that adds to a list,
@@ -94,6 +96,32 @@ On Windows `bloodreel.exe` opens no console; `bloodreel.com` is the same program
 Neither the exe nor the app is signed by a known developer. SmartScreen and Gatekeeper will warn; on
 macOS allow the app in System Settings, Privacy & Security.
 
+## Updates
+
+The program you installed never changes. It is a host: at each start it looks whether a newer version
+lies in its own directory, and hands over to that one.
+
+| System | Newer versions |
+|---|---|
+| Linux | `~/.local/share/bloodreel` (or below `$XDG_DATA_HOME`) |
+| Windows | `%LOCALAPPDATA%\bloodreel` |
+| macOS | `~/Library/Application Support/bloodreel` |
+
+Once a day, after ten seconds of running, the player asks GitHub for the list of releases, in the
+background. A newer package is downloaded, compared with the SHA-256 that GitHub gives for it, unpacked
+and started once without a window. Only then is it used, from the next start on. The playing video is
+never interrupted.
+
+- `bloodreel --update` does it now and says what happened. `bloodreel --version` shows what runs.
+- `ui-update=no` in `look.conf` turns the daily look off. `--no-config` never updates. A version that
+  is there already is used in both cases; delete the directory to go back to the installed one.
+- A version that ends by a crash or a signal in its first ten seconds is skipped for a day; the one
+  before it runs instead. For that the last two stay, about 95 MB each on Linux.
+- The packages are not signed. The check protects against a damaged download, not against somebody who
+  controls the releases of this repository.
+- On Windows the installed program stays in memory, waiting, while the newer one runs.
+- `v0.0.1` cannot do this yet, and neither can a program you built yourself.
+
 ## Where it was run
 
 | System | State |
@@ -131,11 +159,14 @@ twenty, order rotated. One machine only.
   (`--osd-bar=no`), messages are smaller and at the right, and texts use Noto Sans, on Windows
   Segoe UI and on macOS Helvetica Neue. `mpv.conf` and options change all of that.
 - Options are written `--name=value`, `--name` or `--no-name`. The older `-name value`, and `--{`
-  `--}`, `--version`, `--list-options` and `--option=help` are not supported.
+  `--}`, `--list-options` and `--option=help` are not supported.
 - With `--playlist=FILE` among the files, or a name that is `-`, is not UTF-8 or has a line break,
   the files are added one by one: `--shuffle` leaves their order, `--merge-files` may not join them,
   and a playlist counts as one entry for `--playlist-start`.
 - SIGINT and SIGTERM end with status 0; mpv's is 4. A number after `quit` does not become the status.
+- `--version` shows the version of Bloodreel, not of mpv.
+- Bloodreel draws the title bar itself, except on macOS and X11. The window keeps its size when a
+  file opens (`--auto-window-resize=no`, `--keepaspect-window=no`); mpv fits it to the video.
 - mpv's `DEL` key changes the visibility of mpv's own controller. Here that is `ui-visibility`.
 - `Q` stores what differs from `mpv.conf` and the command line. Options that come from `--profile` or
   `--include` count as different, so they are stored too, and a stored value wins over them. Options

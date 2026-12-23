@@ -3,6 +3,7 @@ namespace app
 const USAGE: str = """
     usage: bloodreel [--option[=value] | --no-option]... [--] FILE|URL...
            bloodreel     opens a window that waits for dropped files
+           bloodreel --update | --version | --help
 
     Plays files through libmpv with an on-screen controller written in Blood.
     Options are mpv's own (man mpv) and are passed through unchanged. Keys are mpv's
@@ -95,6 +96,10 @@ pub struct Item { path: std.bytes.Bytes, playlist: bool = false }
 
 pub struct Args {
     help: bool = false
+    version: bool = false
+    update: bool = false
+    /// Nobody is there to read the result of the update.
+    silent: bool = false
     settings: Vec<Setting> = []
     files: Vec<Item> = []
 }
@@ -110,6 +115,11 @@ pub fn parse(argv: Vec<std.bytes.Bytes>) -> Args fails { BadArg } {
             literal = true
         } else if arg == "--help" || arg == "-h" {
             out.help = true
+        } else if arg == "--version" {
+            out.version = true
+        } else if arg == "--update" || arg == "--update=silent" {
+            out.update = true
+            out.silent = arg != "--update"
         } else if !arg.starts_with("--") {
             fail BadArg { arg }
         } else {
@@ -253,6 +263,9 @@ struct Ui {
     titled: bool = false
     /// When to act on that double click; 0 for never.
     zoom_at: u64 = 0
+    chores: update.Chores
+    /// When they are due; 0 once done.
+    settled_at: u64
     drawn: str = ""
     /// The font that `s.letter` was measured for.
     measured: str = ""
@@ -295,16 +308,28 @@ struct Ui {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     try {
-        let args = parse(std.os.args_bytes())?
+        let argv = std.os.args_bytes()
+        let handed = provide { std.sys.SystemProcess, std.sys.ProcSys } { update.hand_over(argv) }
+        if handed is .Some(code) { return code }
+        let chores = provide { std.sys.SystemProcess } { update.chores() }
+        defer { chores.passed() }
+        let args = parse(argv)?
         if args.help {
             std.sys.Stdio.write_out(USAGE)?
+            return 0
+        }
+        if args.version { std.sys.Stdio.write_out("Bloodreel ${update.VERSION}\n")?; return 0 }
+        if args.update {
+            chores.passed()
+            let result = provide { std.sys.SystemProcess } { update.run()? }
+            if !args.silent { std.sys.Stdio.write_out("$result\n")? }
             return 0
         }
         if std.os.target() is .Windows { args.files = spread(args.files) }
         // Without a home there is no configuration.
         let dir = match std.sys.config_dir() { .Some(d) => std.path.join(d, "bloodreel"), .None => "" }
         if std.os.target() is .MacOs {
-            provide { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemProcess } { mac(args, dir) }
+            provide { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemProcess } { mac(args, dir, chores) }
         }
         // The desktops of X11 let nobody resize a window without a frame by its edge.
         let own = match std.os.target() {
@@ -312,10 +337,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.F
             .Linux => match std.os.env_bytes("WAYLAND_DISPLAY") { .Some(_) => "border", .None => "" }
             _ => ""
         }
-        provide { mpv.Lib, std.Unsafe } { play(args, dir, own)? }
+        provide { mpv.Lib, std.Unsafe } { play(args, dir, own, chores)? }
     } catch {
         BadArg { arg } => { complain("bad argument '$arg': write options as --name=value"); 1 }
         std.sys.IoError { .. } => 1
+        update.Failed { why } => { complain("no update: $why"); 1 }
         std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 }
     }
 }
@@ -334,13 +360,14 @@ extern service AppKit {
 
 /// A Mac hands out windows on the main thread only, so that one serves AppKit, as in mpv's own
 /// program, and the player has a thread to itself. Its end is the end of the process.
-priv fn mac(args: Args, dir: str) needs { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+priv fn mac(args: Args, dir: str, chores: update.Chores) needs { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let app = AppKit.shared(AppKit.class())
     scope {
         let player: std.tasks.Task<(), std.tasks.NoError> = fork {
             let code: u8 = provide { std.Unsafe } {
-                try { play(args, dir, "")? } catch { std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 } }
+                try { play(args, dir, "", chores)? } catch { std.Malformed { .. } => { complain("an argument holds a NUL byte"); 1 } }
             }
+            chores.passed()
             std.sys.Process.exit(code)
         }
         AppKit.run(app)
@@ -457,7 +484,7 @@ priv fn value(p: mpv.Player, name: str) -> str needs { mpv.Lib, std.Unsafe } fai
 
 /// `dir` holds the configuration; "" is none.
 /// `own` is the option that takes the title bar from the desktop, for ours to replace it.
-priv fn play(args: Args, dir: str, own: str) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+priv fn play(args: Args, dir: str, own: str, chores: update.Chores) -> u8 needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
     let .Some(p) = mpv.Player.create() else {
         complain("libmpv could not start (out of memory, or LC_NUMERIC is not C)")
         return 1
@@ -524,6 +551,8 @@ priv fn play(args: Args, dir: str, own: str) -> u8 needs { mpv.Lib, std.Unsafe, 
         // Left open, it ends only when told to.
         quit: idle == "yes"
         late
+        chores: chores.clone()
+        settled_at: std.sys.Clock.now() + update.PROBATION_NS
     }
     let now = std.time.Timestamp { ns: std.time.wall_ns() }
     let today = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
@@ -597,6 +626,12 @@ priv fn play(args: Args, dir: str, own: str) -> u8 needs { mpv.Lib, std.Unsafe, 
         played = ui.played > 0
         if !running { break }
         if ui.unfocused && std.sys.Clock.now() >= ui.read_at + POLL_NS { reload(p, mut ui, [])? }
+        if ui.settled_at != 0 && std.sys.Clock.now() >= ui.settled_at {
+            ui.settled_at = 0
+            ui.chores.passed()
+            // Without a configuration the player leaves no traces, so it does not update either.
+            if ui.path != "" && ui.s.theme.update && ui.chores.due() { run(p, ["run", ui.chores.updater.clone(), "--update=silent"])? }
+        }
         refresh(p, mut ui)?
     }
     if ui.quit || ui.failed == 0 { 0 } else if ui.played == 0 { 2 } else { 3 }
@@ -622,6 +657,7 @@ priv fn Ui.wait(ui: Ui) -> f64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let due: u64 = if ui.shown && !ui.held() && ui.s.theme.visibility == "auto" { ui.hide_at } else { std.u64.MAX }
     if ui.unfocused && ui.path != "" { due = std.num.min(due, ui.read_at + POLL_NS) }
+    if ui.settled_at != 0 { due = std.num.min(due, ui.settled_at) }
     if ui.zoom_at != 0 && ui.s.x >= 0.0 { due = std.num.min(due, ui.zoom_at) }
     if due == std.u64.MAX { -1.0 } else { due.saturating_sub(now).to_f64() / 1e9 }
 }

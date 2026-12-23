@@ -367,7 +367,7 @@ test "the lines of a new look.conf are the defaults" {
     let all = ""
     for line in std.text.lines(TEMPLATE) { all.push(if line.starts_with("#ui-") { "${line[1..]}\n" } else { "" }) }
     let read = entries(all)
-    assert read.1.len() == 0 && read.0.len() == 16
+    assert read.1.len() == 0 && read.0.len() == 17
     let opts: Vec<str> = []
     for e in read.0 { opts.push("${e.0}=${e.1}") }
     let t = osc.theme(std.text.join(opts, ","))
