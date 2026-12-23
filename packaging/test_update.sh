@@ -25,9 +25,14 @@ expect() {
     said=$("$program" "$@" 2>&1 | tr -d '\r') || true
     case $said in *"$want"*) echo "ok: $want" ;; *) echo "expected '$want', got '$said'"; exit 1 ;; esac
 }
+# The name of the file has to survive the hand-over too.
+film="$home/a ą.y4m"
+{ printf 'YUV4MPEG2 W16 H16 F25:1 C420jpeg\nFRAME\n'; head -c 384 /dev/zero; } > "$film"
+play() { "$program" --no-config --vo=null --ao=null "$(native "$film")"; }
 started() { perl -e '$t = time - shift; utime $t, $t, @ARGV or die $!' "$1" "$store/v9.9.9/starting"; }
 
 expect "Bloodreel $VERSION" --version
+play
 expect "no update: " --update
 feed "$2" 0000
 expect "its checksum is wrong" --update
@@ -35,7 +40,7 @@ test ! -e "$store/v9.9.9"
 feed "$2" "$(shasum -a 256 "$2" | cut -d ' ' -f 1)"
 expect "v9.9.9 is ready for the next start" --update
 expect "v9.9.9 is the newest version" --update
-"$program" --no-config --vo=null --ao=null --frames=1 av://lavfi:testsrc
+play
 test ! -e "$store/v9.9.9/starting"
 
 # Something else in the place of the new version shows that it is the one that runs.
