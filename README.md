@@ -64,8 +64,8 @@ space pauses, the arrows seek, `f` is full screen, `q` quits.
 | Fedora 45 | tested, with windows |
 | Debian 12 and 13, Ubuntu 24.04, Arch | tested in containers |
 | Alpine 3.24 | tested in a container, without a window |
-| Windows x64 | tested in Wine only |
-| macOS, ARM | never run |
+| Windows x64 | controls tested in Wine; on Windows Server 2025 only that it plays and draws |
+| macOS 15, ARM | only that it plays and draws, in a virtual machine |
 
 ## Known limits
 

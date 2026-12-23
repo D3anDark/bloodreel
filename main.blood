@@ -26,12 +26,14 @@ const LOOK_BYTES: u64 = 65536
 
 /// mpv's CLI defaults that libmpv turns off, then what fits its messages to our controller:
 /// it shows seeks itself, and its title takes the top edge.
-const DEFAULTS: [(str, str); 19] = [
+const DEFAULTS: [(str, str); 21] = [
     ("config", "yes")
     ("terminal", "yes"), ("input-terminal", "yes"), ("input-default-bindings", "yes"), ("input-vo-keyboard", "yes")
     ("input-media-keys", "yes"), ("media-controls", "yes"), ("idle", "once"), ("osc", "no")
     ("osd-bar", "no"), ("osd-on-seek", "no"), ("osd-align-x", "right"), ("osd-margin-y", "56"), ("osd-font", look.FONT)
     ("osd-font-size", "24"), ("sub-font", look.FONT)
+    // Desktops find the icon of a window by these.
+    ("wayland-app-id", "blood-mpv"), ("x11-name", "blood-mpv")
     // What look.conf calls the default is that of new mpv; the older ones have others.
     ("sub-font-size", "38"), ("sub-border-size", "1.65"), ("sub-ass-override", "scale")
 ]

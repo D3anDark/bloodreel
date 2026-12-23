@@ -99,8 +99,9 @@ macOS allow the app in System Settings, Privacy & Security.
 | Fedora 45 (mpv 0.41.0) | all tests, pointer and screenshots |
 | Debian 12 (0.35.1), Ubuntu 24.04 (0.37.0), Debian 13 (0.40.0), Arch (0.42.0) | containers: built there with these commands, all tests without a window, controls, menu, saving |
 | Alpine 3.24 (0.41.0, musl) | container: all tests without a window |
-| Windows x64 | Wine 11: exit codes, controls, menu, saving. Not run on Windows itself |
-| macOS, Linux arm64, Windows arm64 | compiled to IR only. Never linked or run |
+| Windows x64 | Wine 11: exit codes, controls, menu, saving. Windows Server 2025 (GitHub): plays, window checked by eye. Nobody has clicked in it there |
+| macOS 15, arm64 | GitHub's virtual machine: `blood test`, the app of the dmg plays, window checked by eye. Nobody has clicked in it. mpv and this player both crash in that machine's graphics driver unless `MVK_CONFIG_USE_MTLHEAP=0` is set; whether a real Mac needs that is unknown |
+| Linux arm64, Windows arm64 | compiled to IR only. Never linked or run |
 
 ## Differences from mpv
 
