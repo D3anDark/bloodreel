@@ -1,145 +1,63 @@
 # blood-mpv
 
-A video player written in [Blood](https://github.com/anomalyco/blood) 0.0.19 on top of libmpv: mpv's
-playback, options and keys with a controller of its own.
+> **This is only a test build.** It exists to check how the
+> [Blood](https://github.com/anomalyco/blood) language works in a real program. It is not a finished
+> player and not a replacement for mpv. For everyday use, take [mpv](https://mpv.io).
 
-    blood-mpv film.mkv
-    blood-mpv --fs --sub-file=film.srt film.mkv
-    blood-mpv --ui-style=retro film.mkv
-
-Move the pointer to see the controls. Drag the line or the volume slider, or click an icon. The
-wheel seeks over the line, changes the volume over the other controls and scrolls an open menu. The three icons on the right open the audio tracks, the subtitles, and the look of
-the controls and subtitles. Every key and option not named below is mpv's own: see `man mpv`.
+A small video player written in Blood 0.0.19, which is itself pre-alpha. libmpv does the playback;
+the controls, menus and settings are written in Blood.
 
 ![The five looks](screenshots/looks.jpg)
 
-## Changing the look
+## What it tests
 
-**In the player:** the gear. Five ready-made looks (Default, Compact, Minimal, Cozy, Retro), size
-and color of the controls; size, color, background and weight of the subtitles. What you choose is
-saved.
+- calling a C library (libmpv) from Blood
+- a user interface with menus, drawn over the video
+- reading and saving settings
+- building the same code for several systems
 
-![The menu in each look](screenshots/menus.jpg)
+## Result
 
-**By hand:** `look.conf`, one commented file with every setting. "More settings in look.conf" in the
-same menu creates and opens it. A running player shows a saved change within a second. Menu and file
-are the same settings; the menu keeps your comments and other lines.
+Blood was enough to write the whole player. Compared with mpv 0.41.0 on one Fedora machine:
 
-| System | File |
-|---|---|
-| Linux, macOS | `~/.config/blood-mpv/look.conf` (or below `$XDG_CONFIG_HOME`) |
-| Windows | `%APPDATA%\blood-mpv\look.conf` |
-
-A light look, for example:
-
-    ui-panel=F2FFFFFF
-    ui-shade=E6FFFFFF
-    ui-text=1C1C20
-    ui-accent=3B82F6
-
-| Name | Meaning | Default |
+| | mpv | blood-mpv |
 |---|---|---|
-| `ui-style` | `default`, `compact`, `minimal`, `cozy`, `retro` | `default` |
-| `ui-accent`, `ui-text`, `ui-panel`, `ui-shade` | colors, `RRGGBB` or `AARRGGBB` | |
-| `ui-scale` | size, 0.5 to 3 | 1 |
-| `ui-round` | corners, 0 (square) to 2 | 1 |
-| `ui-line`, `ui-rows` | thickness of the seek line; above (2) or between (1) the buttons | 4, 2 |
-| `ui-bevel` | raised and sunken edges | no |
-| `ui-font` | font of the controls | |
-| `ui-hide-delay`, `ui-fade` | seconds until the controls hide, and to fade | 1.5, 0.22 |
-| `ui-visibility` | `auto`, `always`, `never` | auto |
-| `ui-hide` | buttons to leave out, like `previous+next` | none |
-| `sub-*`, `osd-*` | any mpv option: font, size, position, colors, box | |
+| Dropped frames | 0 | 0 |
+| Million instructions/s while playing | 1858 | 1847 |
+| Memory, MB | 413 | 410 |
+| Start with a window, ms | 1650 | 1670 |
 
-All of them work on the command line too (`--ui-scale=1.3`) and win over the file there; a name that adds to a list,
-like `--vf-append`, adds to the file's list. A value of
-`ui-*` cannot hold a comma. `look.conf` sets whole values: names that change a list, like
-`sub-file-paths-append`, belong in `mpv.conf`. `mpv.conf` and `input.conf` in the same directory
-work as in mpv. `--config-dir=DIR` uses another directory, `--no-config` none.
+In practice a tie: both use the same playback engine. [How it was measured](docs/details.md#measured-against-mpv)
 
-## Building
+## Try it
 
-Needs Blood 0.0.19, Clang and LLD 16 or newer (`clang-16 lld-16` on Debian 12, with
-`/usr/lib/llvm-16/bin` in `PATH`) and libmpv 2 (mpv 0.35 or newer).
-
-| System | libmpv |
-|---|---|
-| Fedora | `dnf install mpv-devel` |
-| Debian 12+, Ubuntu 24.04+ | `apt install libmpv-dev` |
-| Arch | `pacman -S mpv` |
-| macOS 15+ | `brew install mpv`, then `export LIBRARY_PATH="$(brew --prefix)/lib"` |
+You need Blood 0.0.19, Clang and LLD 16 or newer, and libmpv
+([packages for each system](docs/details.md#building)).
 
     blood test
     blood build app.main -o blood-mpv
+    ./blood-mpv film.mkv
 
-If libmpv lies outside the system's directories, name its directory in `LIBRARY_PATH` to build and in
-`LD_LIBRARY_PATH` to run, and test with `blood test --engine vm`. `BLOOD_CPU=generic` builds for
-processors without AVX2.
+Move the pointer to see the controls. The gear changes the look and the subtitles. Keys are mpv's:
+space pauses, the arrows seek, `f` is full screen, `q` quits.
 
-**Alpine (musl):** Blood links musl programs only statically, and libmpv is a shared library. Emit
-the IR on another Linux and link on Alpine (`apk add clang lld musl-dev gcc mpv-dev`):
-
-    blood build app.main --target x86_64-unknown-linux-musl --emit ir -o ir
-    cd ir && mkdir obj
-    for f in *.ll; do clang -c $(sed -n 's/^cflags: //p' MANIFEST.txt) "$f" -o "obj/$f.o"; done
-    clang -fuse-ld=lld -Wl,--gc-sections -o blood-mpv obj/*.o -lmpv -lm
-
-**Windows 10/11 x64:** set Blood up as in its `docs/windows-bootstrap.md`. The linker looks for
-`mpv.lib`: copy `libmpv.dll.a` of a libmpv development archive to that name and put its directory in
-`LIB`; `libmpv-2.dll` goes next to the program.
-
-## Where it was run
+## What works
 
 | System | State |
 |---|---|
-| Fedora 45 (mpv 0.41.0) | all tests, pointer and screenshots |
-| Debian 12 (0.35.1), Ubuntu 24.04 (0.37.0), Debian 13 (0.40.0), Arch (0.42.0) | containers: built there with these commands, all tests without a window, controls, menu, saving |
-| Alpine 3.24 (0.41.0, musl) | container: all tests without a window |
-| Windows x64 | Wine 11: exit codes, controls, menu, saving. Not run on Windows itself |
-| macOS, Linux arm64, Windows arm64 | compiled to IR only. Never linked or run |
+| Fedora 45 | tested, with windows |
+| Debian 12 and 13, Ubuntu 24.04, Arch | tested in containers |
+| Alpine 3.24 | tested in a container, without a window |
+| Windows x64 | tested in Wine only |
+| macOS, ARM | never run |
 
-## Differences from mpv
+## Known limits
 
-- The on-screen controller is this one (`--osc=no`). mpv's bar for seeks and volume is off
-  (`--osd-bar=no`), messages are smaller and at the right, and texts use Noto Sans, on Windows
-  Segoe UI and on macOS Helvetica Neue. `mpv.conf` and options change all of that.
-- Options are written `--name=value`, `--name` or `--no-name`. The older `-name value`, and `--{`
-  `--}`, `--version`, `--list-options` and `--option=help` are not supported.
-- With `--playlist=FILE` among the files, or a name that is `-`, is not UTF-8 or has a line break,
-  the files are added one by one: `--shuffle` leaves their order, `--merge-files` may not join them,
-  and a playlist counts as one entry for `--playlist-start`.
-- SIGINT and SIGTERM end with status 0; mpv's is 4. A number after `quit` does not become the status.
-- mpv's `DEL` key changes the visibility of mpv's own controller. Here that is `ui-visibility`.
-- `Q` stores what differs from `mpv.conf` and the command line. Options that come from `--profile` or
-  `--include` count as different, so they are stored too, and a stored value wins over them. Options
-  in `look.conf` are never stored, and neither are options of the command line that replace a value of
-  `mpv.conf` or add to a list, even when a key changes them later.
-- While the controls are visible they lift the subtitles. Quitting with `Q` at that moment does not
-  store a height set with `r` and `R`.
-- Picture subtitles (Blu-ray, DVD) follow the size but not the color, background or weight.
-- Subtitles have the size, outline and `sub-ass-override=scale` of mpv 0.40 and newer on older
-  versions as well.
-- Before mpv 0.39 a subtitle background needs only `sub-back-color`; names with `sub-outline-` are
-  translated to the `sub-border-` of that time.
+- Some of mpv's command line is missing, for example `--version` and `--list-options`.
+- After SIGINT or SIGTERM the exit status is 0.
+- No releases, no support.
 
-## Measured against mpv
+Settings, `look.conf` and all differences from mpv: [docs/details.md](docs/details.md).
 
-![mpv on the left, blood-mpv on the right](screenshots/mpv-vs-blood-mpv.jpg)
-
-mpv 0.41.0 and the same libmpv on Fedora 45 (i5-13400F, RTX 4060 Ti), `--no-config`, a 1080p clip at
-60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of four runs, start times of
-twenty, order rotated. Decoding and drawing are the same code in both; only the controller differs.
-
-| | mpv | `mpv --osc=no` | blood-mpv | blood-mpv, Retro |
-|---|---|---|---|---|
-| Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
-| Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
-| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 |
-| Memory (Pss), MB | 413 | 397 | 410 | 405 |
-| Dropped frames | 0 | 0 | 0 | 0 |
-| Start, first frame and exit, no window, ms | 634 | 619 | 616 | |
-| The same with a window, ms | 1650 | 1642 | 1670 | |
-| Program, MB | 3.11 | 3.11 | 0.72 + 3.10 libmpv | |
-
-Memory varied by up to 15 MB and the windowed start by over 180 ms between runs of the same program, so
-the differences in those two rows are within the noise.
+The picture in the screenshots is the KDE wallpaper "Mountain" by Andy Betts,
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); the screenshots are under the same license.
