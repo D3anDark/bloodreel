@@ -90,8 +90,22 @@ test "our title bar leaves the edges to the window until it is maximized" {
     s.x = 1279.0
     s.y = 0.0
     assert s.hit() == Target.None
+    s.grip = 16.0
+    assert s.edge() == (1.0, -1.0)
+    s.x = 300.0
+    s.y = 12.0
+    assert s.hit() == Target.None && s.edge() == (0.0, -1.0)
+    s.y = 20.0
+    assert s.hit() == Target.Title && s.edge() == (0.0, 0.0)
+    // A button keeps all of itself but the outermost pixels.
+    let close = s.layout().find(Target.Close)
+    s.x = close.x + 20.0
+    s.y = 12.0
+    assert s.hit() == Target.Close && s.edge() == (0.0, 0.0)
+    s.x = 1279.0
+    s.y = 0.0
     s.maximized = true
-    assert s.hit() == Target.Close
+    assert s.hit() == Target.Close && s.edge() == (0.0, 0.0)
     s.x = -1.0
     s.y = -1.0
     assert s.hit() == Target.None

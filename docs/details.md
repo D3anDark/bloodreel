@@ -167,6 +167,8 @@ twenty, order rotated. One machine only.
 - `--version` shows the version of Bloodreel, not of mpv.
 - Bloodreel draws the title bar itself, except on macOS and X11. The window keeps its size when a
   file opens (`--auto-window-resize=no`, `--keepaspect-window=no`); mpv fits it to the video.
+- The title bar moves the window, the picture does not. On Wayland the window resizes by its edges,
+  which light up under the pointer; `--wayland-edge-pixels-pointer` sets how wide they are.
 - mpv's `DEL` key changes the visibility of mpv's own controller. Here that is `ui-visibility`.
 - `Q` stores what differs from `mpv.conf` and the command line. Options that come from `--profile` or
   `--include` count as different, so they are stored too, and a stored value wins over them. Options

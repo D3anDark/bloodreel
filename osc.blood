@@ -67,6 +67,8 @@ pub struct State {
     /// the title bar is ours.
     border: bool = true
     title_bar: bool = true
+    /// How far from its edge a press resizes the window, in OSD pixels; 0 where that is up to the desktop.
+    grip: f64 = 0.0
     december: bool = false
     /// Playback waits for the cache, `filled` percent of it is there.
     buffering: bool = false
@@ -136,8 +138,7 @@ const GAP: f64 = 2.0
 /// From one block of the beveled seek line to the next.
 const BLOCK: f64 = 10.0
 const TEXT: f64 = 20.0
-/// How far from the edge of a window without a frame a press resizes it, in pixels at scale 1.
-/// `wayland-edge-pixels-pointer` must not exceed it.
+/// This close to the edge of a window without a frame, in pixels at scale 1, even a control gives way to it.
 const EDGE: f64 = 8.0
 const SMALL: f64 = 18.0
 
@@ -212,6 +213,23 @@ pub fn Layout.find(l: Layout, target: Target) -> Rect {
 
 /// Whether the window needs a title bar from us.
 pub fn State.titled(s: State) -> bool { !(s.border && s.title_bar) && !s.fullscreen && s.theme.visibility != "never" }
+
+/// Whether it has none at all.
+pub fn State.bare(s: State) -> bool { !(s.border && s.title_bar) && !s.titled() }
+
+/// The edges near the pointer that mpv would resize the window by: -1 for the left or the upper one, 1 for the
+/// opposite, 0 for neither.
+fn State.near(s: State) -> (f64, f64) {
+    if s.grip <= 0.0 || !s.titled() || s.maximized || s.x < 0.0 { return (0.0, 0.0) }
+    (side(s.x, s.w, s.grip), side(s.y, s.h, s.grip))
+}
+
+fn side(at: f64, size: f64, grip: f64) -> f64 { if at < grip { -1.0 } else if at > size - grip { 1.0 } else { 0.0 } }
+
+/// Those that a press would drag now: a control or an open menu comes first.
+pub fn State.edge(s: State) -> (f64, f64) {
+    if s.menu != Target.None || s.press != Target.None || s.hit() != Target.None { (0.0, 0.0) } else { s.near() }
+}
 
 pub fn State.layout(s: State) -> Layout {
     // Height of the title bar.
@@ -326,7 +344,9 @@ pub fn State.hit(s: State) -> Target {
         if s.x < edge || s.y < edge || s.x >= s.w - edge || s.y >= s.h - edge { return Target.None }
     }
     for spot in l.spots {
-        if spot.r.has(x, y) { return spot.target }
+        if !spot.r.has(x, y) { continue }
+        let empty = spot.target == Target.Title || spot.target == Target.Bar
+        return if empty && s.near() != (0.0, 0.0) { Target.None } else { spot.target }
     }
     Target.None
 }
@@ -469,6 +489,15 @@ pub fn State.draw(s: State) -> str {
         // Without a video there is nothing that it could cover.
         if s.idle { c.fade = 1.0 }
         if c.fade > 0.0 { s.head(l, mut c) }
+    }
+    // libmpv has no way to change the shape of the pointer, so the edge itself shows that it can be dragged.
+    let edge = s.edge()
+    c.fade = std.f64.clamp(s.fade, 0.0, 1.0)
+    if edge != (0.0, 0.0) && c.fade > 0.0 {
+        let line = c.path()
+        if edge.0 != 0.0 { rect(mut line, Rect { x: if edge.0 < 0.0 { 0.0 } else { l.w - 3.0 }, y: 0.0, w: 3.0, h: l.h }, 0.0) }
+        if edge.1 != 0.0 { rect(mut line, Rect { x: 0.0, y: if edge.1 < 0.0 { 0.0 } else { l.h - 3.0 }, w: l.w, h: 3.0 }, 0.0) }
+        c.shape(line, s.theme.accent, 1.0, "")
     }
     let note = if s.idle { "Drop a video here" } else if s.buffering { "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%" } else { "" }
     if note != "" {

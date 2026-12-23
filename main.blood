@@ -33,7 +33,7 @@ const LOOK_BYTES: u64 = 65536
 
 /// mpv's CLI defaults that libmpv turns off, then what fits its messages to our controller:
 /// it shows seeks itself, and its title takes the top edge.
-const DEFAULTS: [(str, str); 25] = [
+const DEFAULTS: [(str, str); 24] = [
     ("config", "yes")
     ("terminal", "yes"), ("input-terminal", "yes"), ("input-default-bindings", "yes"), ("input-vo-keyboard", "yes")
     ("input-media-keys", "yes"), ("media-controls", "yes"), ("idle", "once"), ("osc", "no")
@@ -44,7 +44,7 @@ const DEFAULTS: [(str, str); 25] = [
     ("title", "$${?media-title:$${media-title}}$${!media-title:No file} - Bloodreel")
     // A window keeps the size that the user gave it, whatever plays next. mpv before 0.38 would
     // also resize it with the old picture still inside.
-    ("auto-window-resize", "no"), ("keepaspect-window", "no"), ("wayland-edge-pixels-pointer", "8")
+    ("auto-window-resize", "no"), ("keepaspect-window", "no")
     // What look.conf calls the default is that of new mpv; the older ones have others.
     ("sub-font-size", "38"), ("sub-border-size", "1.65"), ("sub-ass-override", "scale")
 ]
@@ -269,7 +269,9 @@ struct Ui {
     drawn: str = ""
     /// The font that `s.letter` was measured for.
     measured: str = ""
-    /// The user's values of the two options a grab overrides, while it lasts.
+    /// mpv must not move the window now.
+    still: bool = false
+    /// The user's values of `window-dragging`, while that lasts, and of `cursor-autohide` during a grab.
     dragging: str = ""
     cursor: str = ""
     /// `watch-later-options`: what `Q` stores about a file.
@@ -558,6 +560,7 @@ priv fn play(args: Args, dir: str, own: str, chores: update.Chores) -> u8 needs 
     let today = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
     ui.s.december = today.date.month == 12
     ui.s.editable = ui.path != ""
+    if own == "border" { ui.s.grip = number_of(p.get("wayland-edge-pixels-pointer")?) }
     ui.s.keys = osc.keys(json(p.get("input-bindings")?))
     for name in osc.LOOK { ui.s.base.push(value(p, name)?) }
     ui.s.look = ui.s.base.clone()
@@ -723,10 +726,9 @@ priv fn adopt(p: mpv.Player, mut ui: Ui, file: str, given: Vec<Setting>) needs {
     for e in read.0 { look.keep(mut entries, real(p, e.0)?, e.1) }
     // The lift is part of `sub-pos` now, so it must not end up in the value to go back to.
     if look.find(entries, "sub-pos") != look.find(ui.look, "sub-pos") { lift(p, mut ui, 0.0)? }
-    // The same goes for what a grab overrides.
-    for name in ["window-dragging", "cursor-autohide"] {
-        if look.find(entries, name) != look.find(ui.look, name) { grab(p, mut ui, false)? }
-    }
+    // The same goes for what is overridden while the pointer is somewhere.
+    if look.find(entries, "cursor-autohide") != look.find(ui.look, "cursor-autohide") { grab(p, mut ui, false)? }
+    if look.find(entries, "window-dragging") != look.find(ui.look, "window-dragging") { hold(p, mut ui, false)? }
     for e in ui.look {
         if look.find(entries, e.0) is .None {
             put(p, e.0, look.find(ui.origin, e.0) ?? "")?
@@ -1145,6 +1147,11 @@ priv fn refresh(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.
         if titled { run(p, ["enable-section", "title", "allow-vo-dragging"])? } else { run(p, ["disable-section", "title"])? }
     }
 
+    // mpv would move the window by any point of the picture, and its option for that covers the edges too.
+    // Without any title bar the picture is all there is to move it by.
+    // Outside, it is ready for a press right at the edge that the pointer comes back by.
+    hold(p, mut ui, ui.grabbed || (ui.s.x >= 0.0 && !(titled || ui.s.edge() != (0.0, 0.0) || ui.s.bare())))?
+
     // A pause between steps must not turn the fade into a jump.
     let ms = std.f64.min(now.saturating_sub(ui.faded_at).to_f64() / 1e6, 16.0)
     ui.faded_at = now
@@ -1189,13 +1196,19 @@ priv fn grab(p: mpv.Player, mut ui: Ui, on: bool) needs { mpv.Lib, std.Unsafe, s
     if on == ui.grabbed { return }
     ui.grabbed = on
     if on {
-        ui.dragging = p.get("window-dragging")?
         ui.cursor = p.get("cursor-autohide")?
     }
     run(p, if on { ["enable-section", "osc"] } else { ["disable-section", "osc"] })?
-    // mpv would otherwise move the window on a press, and hide a resting pointer.
-    run(p, ["set", "window-dragging", if on { "no" } else { ui.dragging.clone() }])?
+    // mpv would otherwise hide a resting pointer.
     run(p, ["set", "cursor-autohide", if on { "no" } else { ui.cursor.clone() }])?
+}
+
+/// Keeps mpv from moving and resizing the window on a press, or lets it.
+priv fn hold(p: mpv.Player, mut ui: Ui, on: bool) needs { mpv.Lib, std.Unsafe, std.sys.Stdio } fails { std.Malformed } {
+    if on == ui.still { return }
+    ui.still = on
+    if on { ui.dragging = p.get("window-dragging")? }
+    run(p, ["set", "window-dragging", if on { "no" } else { ui.dragging.clone() }])?
 }
 
 /// Keeps subtitles above the controller. The step is relative, so keys that move subtitles still work.
