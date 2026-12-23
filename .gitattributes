@@ -1,0 +1,4 @@
+# GitHub does not know Blood yet, so the first line has no effect until its Linguist adds the language.
+*.blood linguist-language=Blood
+# Without this it calls the repository "Shell 100%".
+packaging/*.sh linguist-vendored

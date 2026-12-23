@@ -13,7 +13,7 @@ fetch runtime-x86_64 AppImage/type2-runtime/releases/download/20251108 2fca8b443
 cat > "$tools/$NAME.desktop" <<END
 [Desktop Entry]
 Type=Application
-Name=$NAME
+Name=Bloodreel
 Comment=Play videos
 Exec=$NAME %U
 Icon=$NAME

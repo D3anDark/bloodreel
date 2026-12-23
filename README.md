@@ -2,7 +2,7 @@
 
 <img src="packaging/icon-512.png" width="128" alt="">
 
-# blood-mpv
+# Bloodreel
 
 A small video player written in [Blood](https://github.com/anomalyco/blood), on top of libmpv.
 
@@ -24,14 +24,13 @@ code for several systems.
 
 ## Download
 
-Open the newest green run under [**Actions**](../../actions/workflows/build.yml) and scroll down to
-*Artifacts*. You have to be signed in to GitHub, which keeps the files for 30 days.
+Take the file for your system from the newest entry under [**Releases**](../../releases).
 
 | System | File | Needs |
 |---|---|---|
-| Linux | `blood-mpv-x86_64.AppImage` | glibc 2.39 or newer, like Ubuntu 24.04 or Debian 13 |
-| Windows | `blood-mpv-windows-x64` | Windows 10 or 11 |
-| macOS | `blood-mpv-arm64.dmg` | macOS 15, Apple silicon |
+| Linux | `bloodreel-x86_64.AppImage` | glibc 2.39 or newer, like Ubuntu 24.04 or Debian 13 |
+| Windows | `bloodreel-windows-x64.zip` | Windows 10 or 11 |
+| macOS | `bloodreel-arm64.dmg` | macOS 15, Apple silicon |
 
 The packages are not signed, so Windows and macOS will warn. [More about each package](docs/details.md#packages)
 
@@ -55,7 +54,7 @@ is in one commented file, [`look.conf`](docs/details.md#changing-the-look).
 
 **In practice a tie.** Both decode and draw with the same libmpv; only the controls differ.
 
-| | mpv | blood-mpv |
+| | mpv | Bloodreel |
 |---|---|---|
 | CPU work, controls hidden | 1858 | 1847 |
 | CPU work, controls visible | 2029 | 2017 |
@@ -67,8 +66,8 @@ CPU work is in million instructions per second; lower is better. The differences
 time are within the noise. One machine, a 1080p clip at 60 fps.
 [All numbers and the setup](docs/details.md#benchmarks)
 
-![mpv on the left, blood-mpv on the right](screenshots/mpv-vs-blood-mpv.jpg)
-*Left: mpv. Right: blood-mpv.*
+![mpv on the left, Bloodreel on the right](screenshots/mpv-vs-bloodreel.jpg)
+*Left: mpv. Right: Bloodreel.*
 
 ## Build
 
@@ -77,8 +76,8 @@ You need Blood 0.0.19, Clang and LLD 16 or newer, and libmpv
 
 ```sh
 blood test
-blood build app.main -o blood-mpv
-./blood-mpv film.mkv
+blood build app.main -o bloodreel
+./bloodreel film.mkv
 ```
 
 ## What was tested
@@ -95,7 +94,7 @@ Known limits:
 
 - Some of mpv's command line is missing, for example `--version` and `--list-options`.
 - After SIGINT or SIGTERM the exit status is 0.
-- There are no releases and there is no support.
+- There is no support.
 
 [All differences from mpv](docs/details.md#differences-from-mpv)
 

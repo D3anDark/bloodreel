@@ -4,7 +4,7 @@
 set -eu
 brew=$(brew --prefix)
 tmp=$(mktemp -d)
-app="$tmp/dmg/$NAME.app/Contents"
+app="$tmp/dmg/Bloodreel.app/Contents"
 mkdir -p dist "$app/MacOS" "$app/Resources/vulkan/icd.d" "$app/Frameworks"
 cp "$NAME" "$app/MacOS/$NAME"
 cp LICENSE packaging/NOTICE.txt "$app/Resources/"
@@ -23,9 +23,9 @@ cat > "$app/Info.plist" <<END
     <key>CFBundleExecutable</key><string>$NAME</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundleIdentifier</key><string>io.github.D3anDark.$NAME</string>
-    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleName</key><string>Bloodreel</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.0.1</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION#v}</string>
     <key>CFBundleVersion</key><string>1</string>
     <!-- Tells mpv to leave the icon of the bundle alone. -->
     <key>LSEnvironment</key><dict><key>MPVBUNDLE</key><string>true</string></dict>
@@ -54,8 +54,8 @@ if otool -L "$app/MacOS/$NAME" "$app"/Frameworks/* | grep "^[[:space:]]*@rpath";
 # Nothing in the bundle may still point into Homebrew.
 if otool -L "$app/MacOS/$NAME" "$app"/Frameworks/* | grep "^[[:space:]].*$brew"; then exit 1; fi
 codesign --force --sign - "$app"/Frameworks/*
-codesign --force --sign - "$tmp/dmg/$NAME.app"
-codesign --verify --deep --strict "$tmp/dmg/$NAME.app"
+codesign --force --sign - "$tmp/dmg/Bloodreel.app"
+codesign --verify --deep --strict "$tmp/dmg/Bloodreel.app"
 ln -s /Applications "$tmp/dmg/Applications"
-hdiutil create -quiet -volname "$NAME" -srcfolder "$tmp/dmg" -format UDZO -ov "dist/$NAME-arm64.dmg"
+hdiutil create -quiet -volname Bloodreel -srcfolder "$tmp/dmg" -format UDZO -ov "dist/$NAME-arm64.dmg"
 rm -r "$tmp"

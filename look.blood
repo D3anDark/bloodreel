@@ -13,7 +13,7 @@ pub const FONT: str = match std.os.target() {
 
 /// What a new look.conf says. The lines hold the defaults, commented out.
 pub const TEMPLATE: str = """
-    # The look of blood-mpv.
+    # The look of Bloodreel.
     #
     # Remove the # in front of a line, change its value and save: a running player
     # shows the change within a second. Put the # back to return to the default.

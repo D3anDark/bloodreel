@@ -1,14 +1,14 @@
 namespace app
 
 const USAGE: str = """
-    usage: blood-mpv [--option[=value] | --no-option]... [--] FILE|URL...
-           blood-mpv     opens a window that waits for dropped files
+    usage: bloodreel [--option[=value] | --no-option]... [--] FILE|URL...
+           bloodreel     opens a window that waits for dropped files
 
     Plays files through libmpv with an on-screen controller written in Blood.
     Options are mpv's own (man mpv) and are passed through unchanged. Keys are mpv's
     defaults: space, arrows, f, m, q.
 
-    Settings live in ~/.config/blood-mpv (on Windows %APPDATA%\\blood-mpv), or the directory
+    Settings live in ~/.config/bloodreel (on Windows %APPDATA%\\bloodreel), or the directory
     given as --config-dir:
       look.conf    colors, sizes, fonts, subtitles; the gear in the player writes and opens it
       mpv.conf     any mpv option
@@ -26,14 +26,15 @@ const LOOK_BYTES: u64 = 65536
 
 /// mpv's CLI defaults that libmpv turns off, then what fits its messages to our controller:
 /// it shows seeks itself, and its title takes the top edge.
-const DEFAULTS: [(str, str); 21] = [
+const DEFAULTS: [(str, str); 22] = [
     ("config", "yes")
     ("terminal", "yes"), ("input-terminal", "yes"), ("input-default-bindings", "yes"), ("input-vo-keyboard", "yes")
     ("input-media-keys", "yes"), ("media-controls", "yes"), ("idle", "once"), ("osc", "no")
     ("osd-bar", "no"), ("osd-on-seek", "no"), ("osd-align-x", "right"), ("osd-margin-y", "56"), ("osd-font", look.FONT)
     ("osd-font-size", "24"), ("sub-font", look.FONT)
     // Desktops find the icon of a window by these.
-    ("wayland-app-id", "blood-mpv"), ("x11-name", "blood-mpv")
+    ("wayland-app-id", "bloodreel"), ("x11-name", "bloodreel")
+    ("title", "$${?media-title:$${media-title}}$${!media-title:No file} - Bloodreel")
     // What look.conf calls the default is that of new mpv; the older ones have others.
     ("sub-font-size", "38"), ("sub-border-size", "1.65"), ("sub-ass-override", "scale")
 ]
@@ -285,7 +286,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.F
         }
         if std.os.target() is .Windows { args.files = spread(args.files) }
         // Without a home there is no configuration.
-        let dir = match std.sys.config_dir() { .Some(d) => std.path.join(d, "blood-mpv"), .None => "" }
+        let dir = match std.sys.config_dir() { .Some(d) => std.path.join(d, "bloodreel"), .None => "" }
         if std.os.target() is .MacOs {
             provide { AppKit, mpv.Lib, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemProcess } { mac(args, dir) }
         }
@@ -297,7 +298,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.F
     }
 }
 
-priv fn complain(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blood-mpv: $message") }
+priv fn complain(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloodreel: $message") }
 
 @repr(transparent)
 @derive(Copy)

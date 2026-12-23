@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths-ignore: ["**.md", "screenshots/**"]
   workflow_dispatch:
 
@@ -14,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NAME: blood-mpv
+  NAME: bloodreel
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
 
 defaults:
   run:
@@ -104,13 +106,13 @@ jobs:
       - name: Play 30 frames with the package
         run: |
           hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/dmg" "dist/$NAME-arm64.dmg"
-          cp -R "$RUNNER_TEMP/dmg/$NAME.app" "$RUNNER_TEMP/"
+          cp -R "$RUNNER_TEMP/dmg/Bloodreel.app" "$RUNNER_TEMP/"
           hdiutil detach -quiet "$RUNNER_TEMP/dmg"
-          perl -e 'alarm 60; exec @ARGV' "$RUNNER_TEMP/$NAME.app/Contents/MacOS/$NAME" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc
+          perl -e 'alarm 60; exec @ARGV' "$RUNNER_TEMP/Bloodreel.app/Contents/MacOS/$NAME" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc
       - name: Open a window and take a picture of it
         run: |
           # The graphics driver of these virtual machines crashes on Metal heaps, with mpv too.
-          open --env MVK_CONFIG_USE_MTLHEAP=0 "$RUNNER_TEMP/$NAME.app" --args --no-config --ao=null --ui-visibility=always "--log-file=$PWD/window.log" av://lavfi:testsrc2=s=960x540
+          open --env MVK_CONFIG_USE_MTLHEAP=0 "$RUNNER_TEMP/Bloodreel.app" --args --no-config --ao=null --ui-visibility=always "--log-file=$PWD/window.log" av://lavfi:testsrc2=s=960x540
           sleep 10
           screencapture -x window.png
           pkill -x "$NAME"
@@ -125,3 +127,23 @@ jobs:
           path: dist/${{ env.NAME }}-arm64.dmg
           archive: false
           retention-days: 30
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ env.NAME }}-*
+      - run: |
+          (cd "$NAME-windows-x64" && zip -qr "../$NAME-windows-x64.zip" .)
+          gh release create "$VERSION" --verify-tag --prerelease --title "Bloodreel $VERSION" \
+            --notes "Test build, to check how the Blood language works in a real program. Not signed." \
+            ./*/"$NAME-x86_64.AppImage" "$NAME-windows-x64.zip" ./*/"$NAME-arm64.dmg"
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

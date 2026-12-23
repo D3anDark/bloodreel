@@ -1,5 +1,5 @@
 Package {
-    name: "blood_mpv"
+    name: "bloodreel"
     entry: "app.main"
     ffi: Ffi {
         symbols: ["mpv_*", "malloc", "free", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "PostMessageW", "NSApplication", "sharedApplication", "run"]

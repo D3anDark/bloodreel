@@ -1,4 +1,4 @@
-# blood-mpv in detail
+# Bloodreel in detail
 
 Back to the [README](../README.md).
 
@@ -16,8 +16,8 @@ are the same settings; the menu keeps your comments and other lines.
 
 | System | File |
 |---|---|
-| Linux, macOS | `~/.config/blood-mpv/look.conf` (or below `$XDG_CONFIG_HOME`) |
-| Windows | `%APPDATA%\blood-mpv\look.conf` |
+| Linux, macOS | `~/.config/bloodreel/look.conf` (or below `$XDG_CONFIG_HOME`) |
+| Windows | `%APPDATA%\bloodreel\look.conf` |
 
 A light look, for example:
 
@@ -59,7 +59,7 @@ Needs Blood 0.0.19, Clang and LLD 16 or newer (`clang-16 lld-16` on Debian 12, w
 | macOS 15+ | `brew install mpv`, then `export LIBRARY_PATH="$(brew --prefix)/lib"` |
 
     blood test
-    blood build app.main -o blood-mpv
+    blood build app.main -o bloodreel
 
 If libmpv lies outside the system's directories, name its directory in `LIBRARY_PATH` to build and in
 `LD_LIBRARY_PATH` to run, and test with `blood test --engine vm`. `BLOOD_CPU=generic` builds for
@@ -71,7 +71,7 @@ the IR on another Linux and link on Alpine (`apk add clang lld musl-dev gcc mpv-
     blood build app.main --target x86_64-unknown-linux-musl --emit ir -o ir
     cd ir && mkdir obj
     for f in *.ll; do clang -c $(sed -n 's/^cflags: //p' MANIFEST.txt) "$f" -o "obj/$f.o"; done
-    clang -fuse-ld=lld -Wl,--gc-sections -o blood-mpv obj/*.o -lmpv -lm
+    clang -fuse-ld=lld -Wl,--gc-sections -o bloodreel obj/*.o -lmpv -lm
 
 **Windows 10/11 x64:** set Blood up as in its `docs/windows-bootstrap.md`. The linker looks for
 `mpv.lib`: copy `libmpv.dll.a` of a libmpv development archive to that name and put its directory in
@@ -79,15 +79,17 @@ the IR on another Linux and link on Alpine (`apk add clang lld musl-dev gcc mpv-
 
 ## Packages
 
-`.github/workflows/build.yml` builds all three on every push that changes more than text.
+`.github/workflows/build.yml` builds all three on every push that changes more than text; GitHub
+keeps those for 30 days under [Actions](../../../actions/workflows/build.yml), signed in only. A pushed tag
+like `v0.0.1` also puts them under [Releases](../../../releases).
 
 | File | Needs | libmpv inside |
 |---|---|---|
-| `blood-mpv-x86_64.AppImage` | a Linux desktop with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) | 0.37.0, Ubuntu's |
-| `blood-mpv-windows-x64` | Windows 10 or 11. Keep `libmpv-2.dll` next to the exe | 0.42.0, mpv's own LGPL build |
-| `blood-mpv-arm64.dmg` | macOS 15 on Apple silicon | Homebrew's current one |
+| `bloodreel-x86_64.AppImage` | a Linux desktop with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) | 0.37.0, Ubuntu's |
+| `bloodreel-windows-x64.zip` | Windows 10 or 11. Keep `libmpv-2.dll` next to the exe | 0.42.0, mpv's own LGPL build |
+| `bloodreel-arm64.dmg` | macOS 15 on Apple silicon | Homebrew's current one |
 
-On Windows `blood-mpv.exe` opens no console; `blood-mpv.com` is the same program for the terminal.
+On Windows `bloodreel.exe` opens no console; `bloodreel.com` is the same program for the terminal.
 
 Neither the exe nor the app is signed by a known developer. SmartScreen and Gatekeeper will warn; on
 macOS allow the app in System Settings, Privacy & Security.
@@ -105,7 +107,7 @@ macOS allow the app in System Settings, Privacy & Security.
 
 ## Benchmarks
 
-| | mpv | `mpv --osc=no` | blood-mpv | blood-mpv, Retro |
+| | mpv | `mpv --osc=no` | Bloodreel | Bloodreel, Retro |
 |---|---|---|---|---|
 | Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
 | Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
