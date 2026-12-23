@@ -1,0 +1,107 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.93333,0.10980,0.21176,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.10196,0.03922,0.05882,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "name": "knob",
+          "image-name-specializations": [
+            {
+              "value": "knob.svg"
+            },
+            {
+              "value": "knob-dark.svg",
+              "appearance": "dark"
+            },
+            {
+              "value": "knob-tinted.svg",
+              "appearance": "tinted"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "name": "blood",
+          "image-name-specializations": [
+            {
+              "value": "blood.svg"
+            },
+            {
+              "value": "blood-dark.svg",
+              "appearance": "dark"
+            },
+            {
+              "value": "blood-tinted.svg",
+              "appearance": "tinted"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "name": "rest",
+          "image-name-specializations": [
+            {
+              "value": "rest.svg"
+            },
+            {
+              "value": "rest-dark.svg",
+              "appearance": "dark"
+            },
+            {
+              "value": "rest-tinted.svg",
+              "appearance": "tinted"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

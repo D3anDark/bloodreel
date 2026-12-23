@@ -60,7 +60,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-ir
-          path: ir
+          path: ir/windows-x64
       - run: packaging/windows.sh
       - name: Play 30 frames in the terminal
         run: timeout 60 "dist/$NAME.com" --no-config --vo=null --ao=null --frames=30 av://lavfi:testsrc

@@ -36,10 +36,18 @@ END
 # The Vulkan loader opens MoltenVK by itself, through the .json in the bundle.
 cp "$brew/lib/libMoltenVK.dylib" "$app/Frameworks/"
 chmod u+w "$app/Frameworks/libMoltenVK.dylib"
+install_name_tool -id @executable_path/../Frameworks/libMoltenVK.dylib "$app/Frameworks/libMoltenVK.dylib"
 sed 's|"library_path" *: *"[^"]*"|"library_path": "../../../Frameworks/libMoltenVK.dylib"|' \
     "$brew/etc/vulkan/icd.d/MoltenVK_icd.json" > "$app/Resources/vulkan/icd.d/MoltenVK_icd.json"
 dylibbundler -b -x "$app/MacOS/$NAME" -x "$app/Frameworks/libMoltenVK.dylib" -s "$brew/lib" \
     -d "$app/Frameworks" -p @executable_path/../Frameworks/ </dev/null
+
+# dylibbundler gives a library the same rpath more than once, and dyld refuses that. None is
+# needed: all install names are full paths by now.
+for lib in "$app"/Frameworks/*; do
+    while install_name_tool -delete_rpath @executable_path/../Frameworks/ "$lib" 2>/dev/null; do :; done
+done
+if otool -L "$app/MacOS/$NAME" "$app"/Frameworks/* | grep "^[[:space:]]*@rpath"; then exit 1; fi
 
 # Nothing in the bundle may still point into Homebrew.
 if otool -L "$app/MacOS/$NAME" "$app"/Frameworks/* | grep "^[[:space:]].*$brew"; then exit 1; fi

@@ -28,7 +28,7 @@ cp LICENSE packaging/NOTICE.txt "$tools/app/usr/share/doc/$NAME/"
 lib=/usr/lib/x86_64-linux-gnu
 NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_RUNTIME_FILE="$tools/runtime-x86_64" LDAI_OUTPUT="dist/$NAME-x86_64.AppImage" \
     "$tools/linuxdeploy-x86_64.AppImage" --appdir "$tools/app" --executable "$NAME" \
-    --desktop-file "$tools/$NAME.desktop" --icon-file packaging/icon.svg --icon-filename "$NAME" \
+    --desktop-file "$tools/$NAME.desktop" --icon-file packaging/icon-512.png --icon-filename "$NAME" \
     --library "$lib/libjack.so.0" --library "$lib/libpipewire-0.3.so.0" \
     --library "$lib/libusb-1.0.so.0" --output appimage
 rm -r "$tools"
