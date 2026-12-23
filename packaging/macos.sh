@@ -8,7 +8,13 @@ app="$tmp/dmg/$NAME.app/Contents"
 mkdir -p dist "$app/MacOS" "$app/Resources/vulkan/icd.d" "$app/Frameworks"
 cp "$NAME" "$app/MacOS/$NAME"
 cp LICENSE packaging/NOTICE.txt "$app/Resources/"
-sips -s format icns packaging/icon.png --out "$app/Resources/icon.icns" >/dev/null
+icons=$(mktemp -d)/icon.iconset
+mkdir "$icons"
+for size in 16 32 128 256 512; do
+    sips -z $size $size packaging/icon.png --out "$icons/icon_${size}x$size.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) packaging/icon.png --out "$icons/icon_${size}x$size@2x.png" >/dev/null
+done
+iconutil -c icns "$icons" -o "$app/Resources/icon.icns"
 cat > "$app/Info.plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

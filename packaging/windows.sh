@@ -6,7 +6,9 @@ mpv=libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip
 tmp=$(mktemp -d)
 curl -fsSL --retry 3 -o "$tmp/mpv.zip" "https://github.com/mpv-player/mpv/releases/download/v0.42.0/$mpv"
 echo "8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce  $tmp/mpv.zip" | sha256sum -c -
-unzip -q "$tmp/mpv.zip" -d "$tmp/mpv"
+mkdir "$tmp/mpv"
+# Git Bash has no unzip, and its own tar cannot read zip files; the one in Windows can.
+/c/Windows/System32/tar.exe -xf "$(cygpath -w "$tmp/mpv.zip")" -C "$(cygpath -w "$tmp/mpv")"
 find "$tmp/mpv" -name libmpv.dll.a -exec cp {} "$tmp/mpv.lib" \;
 
 mkdir "$tmp/obj"
