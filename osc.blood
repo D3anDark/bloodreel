@@ -100,6 +100,8 @@ pub struct State {
     ready: str = ""
     /// What the last line of the Appearance menu says; "" where the player cannot update.
     update: str = ""
+    /// The version that runs.
+    version: str = ""
     /// Fonts fill the same size differently: this factor, from `letter`, evens them out.
     letter: f64 = 1.0
     /// `osd-font`.
@@ -855,7 +857,8 @@ priv fn State.look_lines(s: State, l: Layout, mut c: Canvas) {
                 }
                 RESET | MORE | UPDATE => {
                     c.plate(r, 8.0, glow)
-                    c.text(left, mid, 4, TEXT, if enabled { 0.85 } else { 0.35 }, "", if n == UPDATE { fit(s.news(), TEXT, r.w - 24.0) } else { LINES[n].0.clone() })
+                    c.text(left, mid, 4, TEXT, if enabled { 0.85 } else { 0.35 }, "", if n == UPDATE { fit(s.news(), TEXT, r.w - 32.0 - width(s.running(), SMALL)) } else { LINES[n].0.clone() })
+                    if n == UPDATE { c.text(r.x + r.w - 12.0, mid, 6, SMALL, 0.5, "", s.running()) }
                 }
                 _ => {
                     c.plate(Rect { x: r.x + 1.0, y: mid - 14.0, w: r.w - 2.0, h: 28.0 }, 8.0, if on { 0.2 } else { glow })
@@ -880,7 +883,10 @@ priv fn State.push_step(s: State, i: u64, r: Rect, mid: f64, alpha: f64, mut c: 
 }
 
 /// About updates: what a press on it does, or how the last one went.
-pub fn State.news(s: State) -> str { if s.ready == "" { s.update.clone() } else { "Restart to update to ${s.ready}" } }
+pub fn State.news(s: State) -> str { if s.ready == "" { s.update.clone() } else { "Restart to use ${s.ready}" } }
+
+/// The version that runs, unless the news name it.
+pub fn State.running(s: State) -> str { if s.news().contains(s.version) { "" } else { s.version.clone() } }
 
 /// What a button of the Appearance menu says.
 priv fn choice(line: u64, i: u64) -> str {
@@ -920,7 +926,9 @@ priv fn State.push_choice(s: State, line: u64, i: u64, r: Rect, hot: bool, mut c
         return
     }
     if !enabled { c.ink = gray() }
-    c.text(x + sink, mid + sink, 5, SMALL, 1.0, if enabled { "" } else { c.embossed() }, if line == UPDATE { fit(s.news(), SMALL, r.w - 16.0) } else { choice(line, i) })
+    c.text(x + sink, mid + sink, 5, SMALL, 1.0, if enabled { "" } else { c.embossed() }, if line == UPDATE { fit(s.news(), SMALL, r.w - 32.0 - 2.0 * width(s.running(), SMALL)) } else { choice(line, i) })
+    c.ink = gray()
+    if line == UPDATE { c.text(r.x + r.w - 10.0 + sink, mid + sink, 6, SMALL, 1.0, "", s.running()) }
     c.ink = s.theme.text.clone()
 }
 

@@ -571,6 +571,7 @@ priv fn play(args: Args, dir: str, own: str, chores: update.Chores) -> u8 needs 
     ui.s.december = today.date.month == 12
     ui.s.editable = ui.path != ""
     if ui.path != "" && ui.chores.updater != "" { ui.s.update = CHECK }
+    ui.s.version = update.VERSION
     if own == "border" { ui.s.grip = number_of(p.get("wayland-edge-pixels-pointer")?) }
     ui.s.keys = osc.keys(json(p.get("input-bindings")?))
     for name in osc.LOOK { ui.s.base.push(value(p, name)?) }
@@ -689,6 +690,18 @@ priv fn news(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Std
     if ui.asked { say(p, mut ui, said)? }
 }
 
+/// Why another player cannot be started with this command line of at most `limit` bytes, or "". Windows takes
+/// 32767 characters, macOS a megabyte with the environment.
+pub fn stuck(line: [str], limit: u64) -> str {
+    let size: u64 = 0
+    for part in line {
+        if part == "-" || part.starts_with("fd://") || part.starts_with("fdclose://") { return "a pipe cannot be handed on" }
+        // Quotes and a space, or a pointer.
+        size += part.len() + 9
+    }
+    if size > limit { "the playlist is too long to hand on" } else { "" }
+}
+
 /// Starts the program again, which hands over to the newer version, and ends this one. mpv keeps the place
 /// in the file.
 // ponytail: options and files go through text and the new player has no terminal; a name that is not UTF-8
@@ -719,6 +732,8 @@ priv fn restart(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.
     }
     line.push("--")
     for f in files { line.push(f.clone()) }
+    let why = stuck(line, if std.os.target() is .Windows { 30000 } else { 500000 })
+    if why != "" { say(p, mut ui, "no restart: $why, close Bloodreel and start it again")?; return }
     if !ui.s.idle { run(p, ["write-watch-later-config"])? }
     let code = p.command(line)?
     if code < 0 { say(p, mut ui, "no restart: ${mpv.reason(code)}")?; return }

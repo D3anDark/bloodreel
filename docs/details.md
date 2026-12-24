@@ -114,7 +114,7 @@ never interrupted: the player says that the version is ready, and shows a button
 
 - The button restarts the player into the new version. The files, the place in the playing one, full
   screen and pause stay. A player started from a terminal is no longer tied to it after that.
-- `Check for updates`, the last line of the Appearance menu, looks at once and says how it goes.
+- `Check for updates`, the last line of the Appearance menu, looks at once and says how it goes. The version that runs is beside it.
 
 - `bloodreel --update` does it now and says what happened. `bloodreel --version` shows what runs.
 - `ui-update=no` in `look.conf` turns the daily look off. `--no-config` never updates. A version that

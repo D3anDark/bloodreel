@@ -342,10 +342,16 @@ test "the menu offers a look for an update, or the restart into one" {
     assert s.lines() == UPDATE
     s.update = "Check for updates"
     assert s.lines() == UPDATE + 1 && s.enabled(Target.Pick(UPDATE, 0))
+    s.version = "v1.0.0"
+    assert s.running() == "v1.0.0"
+    s.update = "v1.0.0 is the newest version"
+    assert s.running() == ""
     s.update = "Downloading v9.9.9..."
     assert !s.enabled(Target.Pick(UPDATE, 0))
     s.ready = "v9.9.9"
-    assert s.enabled(Target.Pick(UPDATE, 0)) && s.news() == "Restart to update to v9.9.9"
+    assert s.enabled(Target.Pick(UPDATE, 0)) && s.news() == "Restart to use v9.9.9"
+    // As in the retro style, whose text is in the middle.
+    assert fit(s.news(), SMALL, s.layout().find(Target.Pick(UPDATE, 0)).w - 32.0 - 2.0 * width(s.running(), SMALL)) == s.news()
 }
 
 namespace look
@@ -478,4 +484,10 @@ test "bad arguments are refused" {
     for bad in ["-fs", "--=x", "--no-", "--playlist"] {
         assert (try { parse(argv([bad.clone()]))?; false } catch { BadArg { .. } => true })
     }
+}
+
+test "a restart is refused when the files cannot be handed on" {
+    assert stuck(["run", "player", "--pause=no", "--", "a.mkv", "-b.mkv"], 100) == ""
+    assert stuck(["run", "player", "--", "-"], 100) != "" && stuck(["run", "player", "--", "fd://0"], 100) != ""
+    assert stuck(["run", "a long name"], 32) == "" && stuck(["run", "a long name"], 31) != ""
 }
