@@ -11,6 +11,14 @@ pub const FONT: str = match std.os.target() {
     _ => "Noto Sans"
 }
 
+/// The font of the look "blood". Not the alias "monospace": with it libass takes digits and spaces
+/// from whatever font fontconfig lists first.
+pub const MONO: str = match std.os.target() {
+    .Windows => "Consolas"
+    .MacOs => "Menlo"
+    _ => "Noto Sans Mono"
+}
+
 /// What a new look.conf says. The lines hold the defaults, commented out.
 pub const TEMPLATE: str = """
     # The look of Bloodreel.
@@ -27,31 +35,31 @@ pub const TEMPLATE: str = """
 
     # ---- Controls ----
 
-    # A ready-made look: default, compact, minimal, cozy or retro. Each line below
-    # changes it further; the values shown are those of the default look.
-    #ui-style=default
+    # A ready-made look: blood, clean, compact, minimal, cozy or retro. Each line below
+    # changes it further; the values shown are those of blood.
+    #ui-style=blood
 
     # Progress, and the mark on the chosen track.
-    #ui-accent=F0384A
+    #ui-accent=DC1F3A
 
     # Icons and text.
-    #ui-text=FFFFFF
+    #ui-text=F2F2F2
 
     # Background of the menus.
-    #ui-panel=F51C1C20
+    #ui-panel=F5050505
 
     # Shade behind the bar and the title. With ui-bevel, and so in retro, the bar has the
     # color of ui-panel instead.
-    #ui-shade=CC000000
+    #ui-shade=F5030303
 
     # Size of everything, 0.5 to 3: 1 is the size that the look has by itself.
     #ui-scale=1
 
     # Corners: 0 is square, 1 is round, 2 is rounder still.
-    #ui-round=1
+    #ui-round=0
 
     # Thickness of the seek line, 1 to 12.
-    #ui-line=4
+    #ui-line=10
 
     # 2 puts the seek line above the buttons, 1 between them.
     #ui-rows=2
@@ -59,9 +67,11 @@ pub const TEMPLATE: str = """
     # Solid surfaces with raised and sunken edges, as retro has them: yes or no.
     #ui-bevel=no
 
-    # Font of the controls. Empty is the look's own: Arial for retro, for the
-    # others the osd-font below.
-    #ui-font=
+    # Flat surfaces, hatched lines and torn stamps, as blood has them: yes or no.
+    #ui-stamp=yes
+
+    # Font of the controls. Retro has Arial, the looks other than blood the osd-font below.
+    #ui-font=$MONO
 
     # Seconds without movement until the controls hide.
     #ui-hide-delay=1.5

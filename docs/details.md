@@ -4,7 +4,7 @@ Back to the [README](../README.md).
 
 ## Changing the look
 
-**In the player:** the gear. Five ready-made looks (Default, Compact, Minimal, Cozy, Retro), size
+**In the player:** the gear. Six ready-made looks (Blood, Clean, Compact, Minimal, Cozy, Retro), size
 and color of the controls; size, color, background and weight of the subtitles. What you choose is
 saved.
 
@@ -28,19 +28,23 @@ A light look, for example:
 
 | Name | Meaning | Default |
 |---|---|---|
-| `ui-style` | `default`, `compact`, `minimal`, `cozy`, `retro` | `default` |
+| `ui-style` | `blood`, `clean`, `compact`, `minimal`, `cozy`, `retro` | `blood` |
 | `ui-accent`, `ui-text`, `ui-panel`, `ui-shade` | colors, `RRGGBB` or `AARRGGBB` | |
 | `ui-scale` | size, 0.5 to 3 | 1 |
-| `ui-round` | corners, 0 (square) to 2 | 1 |
-| `ui-line`, `ui-rows` | thickness of the seek line; above (2) or between (1) the buttons | 4, 2 |
-| `ui-bevel` | raised and sunken edges | no |
-| `ui-font` | font of the controls | |
+| `ui-round` | corners, 0 (square) to 2 | 0 |
+| `ui-line`, `ui-rows` | thickness of the seek line; above (2) or between (1) the buttons | 10, 2 |
+| `ui-bevel` | raised and sunken edges, as in Retro | no |
+| `ui-stamp` | flat surfaces, hatched lines and torn stamps, as in Blood; `ui-bevel` wins over it | yes |
+| `ui-font` | font of the controls | Noto Sans Mono; Windows: Consolas; macOS: Menlo |
 | `ui-hide-delay`, `ui-fade` | seconds until the controls hide, and to fade | 1.5, 0.22 |
 | `ui-visibility` | `auto`, `always`, `never` | auto |
 | `ui-hide` | buttons to leave out, like `previous+next` | none |
 | `ui-hat` | the Santa hat on the logo of the empty window: `auto` (all of December), `yes`, `no` | auto |
 | `ui-update` | look for a [new version](#updates) once a day: `yes`, `no` | yes |
 | `sub-*`, `osd-*` | any mpv option: font, size, position, colors, box | |
+
+The defaults are those of Blood; every other look brings its own. Up to `v0.0.3` the default was the
+look that is now called Clean, and a file that says `ui-style=default` now gets Blood.
 
 All of them work on the command line too (`--ui-scale=1.3`) and win over the file there; a name that adds to a list,
 like `--vf-append`, adds to the file's list. A value of
@@ -139,22 +143,22 @@ never interrupted: the player says that the version is ready, and shows a button
 
 ## Benchmarks
 
-| | mpv | `mpv --osc=no` | Bloodreel | Bloodreel, Retro |
-|---|---|---|---|---|
-| Million instructions/s, controls hidden | 1858 | 1846 | 1847 | 1846 |
-| Million instructions/s, pointer moving, controls visible | 2029 | 1862 | 2017 | 2095 |
-| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 |
-| Memory (Pss), MB | 413 | 397 | 410 | 405 |
-| Dropped frames | 0 | 0 | 0 | 0 |
-| Start, first frame and exit, no window, ms | 634 | 619 | 616 | |
-| The same with a window, ms | 1650 | 1642 | 1670 | |
-| Program, MB | 3.11 | 3.11 | 0.72 + 3.10 libmpv | |
+| | mpv | `mpv --osc=no` | Bloodreel | Bloodreel, Clean | Bloodreel, Retro |
+|---|---|---|---|---|---|
+| Million instructions/s, controls hidden | 1860 | 1847 | 1850 | 1849 | 1848 |
+| Million instructions/s, pointer moving, controls visible | 2030 | 1860 | 2071 | 2018 | 2101 |
+| Million instructions/s, paused | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| Memory (Pss), MB | 425 | 406 | 412 | 412 | 412 |
+| Dropped frames | 0 | 0 | 0 | 0 | 0 |
+| Start, first frame and exit, no window, ms | 672 | 652 | 657 | 653 | |
+| The same with a window, ms | 2306 | 2337 | 2292 | 2354 | |
+| Program, MB | 3.11 | 3.11 | 1.29 + 3.10 libmpv | | |
 
-Memory varied by up to 15 MB and the windowed start by over 180 ms between runs of the same program, so
+Memory varied by up to 39 MB and the windowed start by up to 1 s between runs of the same program, so
 the differences in those two rows are within the noise.
 
 Setup: mpv 0.41.0 and the same libmpv on Fedora 45 (i5-13400F, RTX 4060 Ti), `--no-config`, a 1080p clip
-at 60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of four runs, start times of
+at 60 fps in full screen, software decoding, `gpu-next` on Vulkan. Medians of five runs, start times of
 twenty, order rotated. One machine only.
 
 ## Differences from mpv

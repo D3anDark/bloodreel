@@ -26,7 +26,7 @@ priv fn sample(w: f64, h: f64) -> State {
 
 test "every control is hit at its center, stays in the window and overlaps no other" {
     for size in [(1280.0f64, 720.0f64), (1280.0, 200.0), (640.0, 360.0), (430.0, 900.0), (320.0, 180.0), (200.0, 100.0), (3840.0, 2160.0), (3.0, 2.0)] {
-        for look in [(Target.None, "default"), (Target.Sub, "default"), (Target.Look, "cozy"), (Target.None, "compact"), (Target.Look, "compact"), (Target.Sub, "retro")] {
+        for look in [(Target.None, "blood"), (Target.Sub, "clean"), (Target.Look, "blood"), (Target.Look, "cozy"), (Target.None, "compact"), (Target.Look, "compact"), (Target.Sub, "retro")] {
             let menu = look.0
         for border in [true, false] {
             let s = sample(size.0, size.1)
@@ -256,7 +256,7 @@ test "a wrong setting is named and changes nothing" {
     let t = theme(bad)
     assert t.1.len() == 14
     for i in 0..14 { assert t.1[i].starts_with(look.before(std.text.split(bad, ",")[i], "=")) }
-    let d = Theme {}
+    let d = theme("").0
     let r = t.0
     assert r.accent.color == d.accent.color && r.text.color == d.text.color && r.scale == d.scale && r.round == d.round && r.line == d.line
     assert r.rows == d.rows && r.bevel == d.bevel && r.font == d.font && r.hide_delay == d.hide_delay && r.fade == d.fade && r.visibility == d.visibility && r.hidden.len() == 0
@@ -290,8 +290,11 @@ test "a choice in the Appearance menu shows as picked" {
     }
     assert s.enabled(Target.Pick(RESET, 0))
     s.look = s.base.clone()
-    s.look[STYLE] = "default"
-    assert !s.enabled(Target.Pick(RESET, 0))
+    for name in ["default", "blood"] {
+        s.look[STYLE] = "$name"
+        assert !s.enabled(Target.Pick(RESET, 0)) && s.picked(UI_STYLE, 0) && theme("ui-style=$name").0.stamp
+    }
+    assert theme("").0.stamp && !theme("ui-style=clean").0.stamp && !theme("ui-bevel=yes").0.stamp
 }
 
 test "subtitles grow and shrink in steps of a tenth, within limits" {
@@ -402,16 +405,16 @@ test "the lines of a new look.conf are the defaults" {
     let all = ""
     for line in std.text.lines(TEMPLATE) { all.push(if line.starts_with("#ui-") { "${line[1..]}\n" } else { "" }) }
     let read = entries(all)
-    assert read.1.len() == 0 && read.0.len() == 17
+    assert read.1.len() == 0 && read.0.len() == 18
     let opts: Vec<str> = []
     for e in read.0 { opts.push("${e.0}=${e.1}") }
     let t = osc.theme(std.text.join(opts, ","))
-    let d = osc.Theme {}
+    let d = osc.theme("").0
     assert t.1.len() == 0
     let r = t.0
     assert r.accent.color == d.accent.color && r.text.color == d.text.color && r.panel.color == d.panel.color && r.shade.color == d.shade.color
-    assert (r.panel.opacity - d.panel.opacity).abs() < 0.001 && r.shade.opacity == d.shade.opacity
-    assert r.scale == d.scale && r.round == d.round && r.line == d.line && r.rows == d.rows && r.font == d.font
+    assert (r.panel.opacity - d.panel.opacity).abs() < 0.001 && (r.shade.opacity - d.shade.opacity).abs() < 0.001
+    assert r.scale == d.scale && r.round == d.round && r.line == d.line && r.rows == d.rows && r.font == d.font && r.stamp == d.stamp
     assert r.hide_delay == d.hide_delay && r.fade == d.fade && r.visibility == d.visibility && r.hidden.len() == 0
 }
 

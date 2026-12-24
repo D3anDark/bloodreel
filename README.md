@@ -14,10 +14,10 @@ A small video player written in [Blood](https://github.com/anomalyco/blood), on 
 > **This is only a test build.** It exists to check how the Blood language, itself pre-alpha, works in
 > a real program. For everyday use, take [mpv](https://mpv.io).
 
-![The five looks](screenshots/looks.jpg)
+![The six looks](screenshots/looks.jpg)
 
-*Five looks: Default, Compact, Minimal, Cozy and Retro. The title bar belongs to the look. Last: the
-empty window in December.*
+*Top: Blood, the default look, after [the site of the language](https://blood-lang.org): playing, its
+menu, and the empty window in December. Then Clean, Compact, Minimal, Cozy and Retro.*
 
 libmpv plays the video. The controls, menus and settings are written in Blood. That tests calling a C
 library, drawing a user interface over the video, reading and saving settings, and building the same
@@ -56,14 +56,15 @@ is in one commented file, [`look.conf`](docs/details.md#changing-the-look).
 
 ## Benchmarks
 
-**In practice a tie.** Both decode and draw with the same libmpv; only the controls differ.
+**In practice a tie.** Both decode and draw with the same libmpv; only the controls differ. The default
+look costs about 2% more than mpv while its controls are on the screen, and nothing once they hide.
 
 | | mpv | Bloodreel |
 |---|---|---|
-| CPU work, controls hidden | 1858 | 1847 |
-| CPU work, controls visible | 2029 | 2017 |
-| Memory | 413 MB | 410 MB |
-| Start, first frame and exit | 1650 ms | 1670 ms |
+| CPU work, controls hidden | 1860 | 1850 |
+| CPU work, controls visible | 2030 | 2071 |
+| Memory | 425 MB | 412 MB |
+| Start, first frame and exit | 2306 ms | 2292 ms |
 | Dropped frames | 0 | 0 |
 
 CPU work is in million instructions per second; lower is better. The differences in memory and start

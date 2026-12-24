@@ -16,9 +16,9 @@ pub struct Chapter { time: f64, title: str }
 pub struct Ink { color: str, opacity: f64 = 1.0 }
 
 /// The controller's own settings: the `ui-` entries of mpv's `script-opts`. The defaults are
-/// the default style; `style` has the others.
+/// the style "clean", which most others start from; `style` has those.
 pub struct Theme {
-    accent: Ink = Ink { color: "4A38F0" }
+    accent: Ink = Ink { color: "3A1FDC" }
     text: Ink = Ink { color: "FFFFFF" }
     /// Behind a menu, and behind the bar and the title.
     panel: Ink = Ink { color: "201C1C", opacity: 0.961 }
@@ -34,6 +34,8 @@ pub struct Theme {
     font: str = ""
     /// Solid surfaces with raised and sunken edges, as in Windows 95.
     bevel: bool = false
+    /// Flat black surfaces, hatched lines and torn red stamps, as on blood-lang.org. `bevel` wins over it.
+    stamp: bool = false
     /// Seconds.
     hide_delay: f64 = 1.5
     fade: f64 = 0.22
@@ -143,6 +145,10 @@ const PAD: f64 = 6.0
 const GAP: f64 = 2.0
 /// From one block of the beveled seek line to the next.
 const BLOCK: f64 = 10.0
+/// From one stripe of a hatched line to the next.
+const STRIPE: f64 = 7.0
+/// How far a torn edge goes on, and how far it stands out there.
+const TEARS: [(f64, f64); 9] = [(7.0, 0.0), (6.0, 1.0), (13.0, 0.0), (4.0, 1.5), (9.0, 0.5), (17.0, 0.0), (5.0, 1.0), (11.0, 0.5), (3.0, 1.5)]
 const TEXT: f64 = 20.0
 /// This close to the edge of a window without a frame, in pixels at scale 1, even a control gives way to it.
 const EDGE: f64 = 8.0
@@ -168,9 +174,9 @@ const STYLE: u64 = 10
 
 /// Lines of the Appearance menu: a label, how many choices, and the width of one.
 const LINES: [(str, u64, f64); 11] = [
-    ("", 5, 65.6), ("Size", 3, 60.0), ("Color", 5, 32.0)
+    ("", 6, 65.6), ("Size", 3, 60.0), ("Color", 5, 32.0)
     ("Subtitles", 0, 0.0), ("Size", 2, 36.0), ("Color", 5, 32.0), ("Background", 3, 60.0), ("Weight", 2, 76.0)
-    ("Reset to defaults", 1, 328.0), ("More settings in look.conf", 1, 328.0), ("", 1, 328.0)
+    ("Reset to defaults", 1, 394.0), ("More settings in look.conf", 1, 394.0), ("", 1, 394.0)
 ]
 const UI_STYLE: u64 = 0
 const UI_SIZE: u64 = 1
@@ -189,9 +195,9 @@ pub const UPDATE: u64 = 10
 const NUMBER: f64 = 52.0
 
 const SUB_COLORS: [str; 5] = ["FFFFFF", "FFE066", "7CE38B", "7CD4FF", "FFB067"]
-const UI_COLORS: [str; 5] = ["F0384A", "FF8A1F", "2FBF71", "3B82F6", "9B6BFF"]
+const UI_COLORS: [str; 5] = ["DC1F3A", "FF8A1F", "2FBF71", "3B82F6", "9B6BFF"]
 /// Names on screen; `ui-style` takes them in lower case.
-const STYLES: [str; 5] = ["Default", "Compact", "Minimal", "Cozy", "Retro"]
+const STYLES: [str; 6] = ["Blood", "Clean", "Compact", "Minimal", "Cozy", "Retro"]
 const UI_SIZES: [(str, str); 3] = [("Small", "0.85"), ("Normal", "1"), ("Large", "1.25")]
 
 /// The key shown for a command, and the one to prefer when several are bound to it. A
@@ -278,7 +284,7 @@ pub fn State.layout(s: State) -> Layout {
         if rows > entries { rows = entries }
         first = if s.scroll > entries - rows { entries - rows } else { s.scroll }
         let high = HEADER + rows.to_f64() * ROW + PAD
-        let wide: f64 = if s.menu == Target.Look { 340.0 } else { 300.0 }
+        let wide: f64 = if s.menu == Target.Look { 406.0 } else { 300.0 }
         panel = Rect { x: w - INSET - wide, y: bottom - high, w: wide, h: high }
         for i in 0..rows {
             let y = panel.y + HEADER + i.to_f64() * ROW
@@ -316,7 +322,7 @@ pub fn State.layout(s: State) -> Layout {
     }
     let time = Rect { x: x + INSET, y: row, w: std.f64.max(right - x - INSET - 8.0, 0.0), h: BUTTON }
     // The line ends where the icons do, or where the edges of raised buttons do.
-    let margin = if s.theme.bevel { INSET + GAP } else { MARGIN }
+    let margin = if s.theme.bevel { INSET + GAP } else if s.theme.stamp { INSET + 4.0 } else { MARGIN }
     let seek = Rect { x: margin, y: top, w: std.f64.max(w - 2.0 * margin, 0.0), h: 26.0 }
     if single {
         time.w = time_w
@@ -379,9 +385,9 @@ pub fn State.enabled(s: State, target: Target) -> bool {
         .Next => s.playlist_loops || s.playlist_at < s.playlist_len
         .Pick(SUB_SIZE, i) => if i == 0 { s.sub_scale() > 0.5 } else { s.sub_scale() < 3.0 }
         .Pick(RESET, _) => {
-            // Choosing the default style by name is no change either.
+            // Choosing the same style by name is no change either.
             let now = s.look.clone()
-            if s.value(STYLE) == "default" { now[STYLE] = s.base[STYLE].clone() }
+            if now.len() > STYLE && s.base.len() > STYLE && named(now[STYLE]) == named(s.base[STYLE]) { now[STYLE] = s.base[STYLE].clone() }
             now != s.base
         }
         .Pick(MORE, _) => s.editable
@@ -419,7 +425,7 @@ fn State.picked(s: State, line: u64, i: u64) -> bool {
             (s.old() || s.value(BORDER) == "background-box") && s.value(BACK) == (if i == 1 { "#99000000" } else { "#FF000000" })
         } else if s.old() { s.value(BACK).starts_with("#00") } else { s.value(BORDER) == "outline-and-shadow" }
         SUB_WEIGHT => s.value(BOLD) == (if i == 0 { "no" } else { "yes" })
-        UI_STYLE => std.text.lower(STYLES[i]) == (if s.value(STYLE) == "" { "default" } else { s.value(STYLE) })
+        UI_STYLE => std.text.lower(STYLES[i]) == named(s.value(STYLE))
         UI_SIZE => number(UI_SIZES[i].1) == number(s.value(SIZE))
         UI_COLOR => s.theme.accent.color == bgr(UI_COLORS[i])
         _ => false
@@ -489,7 +495,20 @@ pub fn State.face(s: State) -> str {
 /// ASS events for the whole controller, "" when nothing is on screen.
 pub fn State.draw(s: State) -> str {
     let l = s.layout()
-    let c = Canvas { fade: std.f64.clamp(s.fade, 0.0, 1.0), ink: s.theme.text.clone(), theme: s.theme.clone(), font: s.face(), letter: s.letter, pixel: 1.0 / l.scale, halo: !s.theme.bevel }
+    let c = Canvas { fade: std.f64.clamp(s.fade, 0.0, 1.0), ink: s.theme.text.clone(), theme: s.theme.clone(), font: s.face(), letter: s.letter, pixel: 1.0 / l.scale, halo: s.over_picture() }
+    if s.idle && s.theme.stamp { s.backdrop(l, mut c) }
+    let note = if s.idle { "Drop a video here" } else if s.buffering { "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%" } else { "" }
+    if note != "" {
+        c.fade = 1.0
+        let logo = s.idle && l.h >= 320.0
+        // Half the height of the logo with the text.
+        let high: f64 = if logo { 116.0 } else { 32.0 }
+        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 140.0, y: l.h / 2.0 - high, w: 280.0, h: 2.0 * high }, true, s.theme.panel, 0.0) }
+        if logo { c.logo(l.w / 2.0 - 48.0, l.h / 2.0 - 56.0, 96.0, s.theme.hat == "yes" || (s.theme.hat == "auto" && s.december)) }
+        let y = l.h / 2.0 + (if logo { 72.0 } else { 0.0 })
+        if s.theme.stamp { c.stamp(l.w / 2.0, y, 34.0, TEXT, note, "") } else { c.text(l.w / 2.0, y, 5, 28.0, 1.0, "", note) }
+    }
+    c.fade = std.f64.clamp(s.fade, 0.0, 1.0)
     if c.fade > 0.0 {
         s.bar(l, mut c)
         if l.rows > 0 { s.panel(l, mut c) }
@@ -508,17 +527,32 @@ pub fn State.draw(s: State) -> str {
         if edge.1 != 0.0 { rect(mut line, Rect { x: 0.0, y: if edge.1 < 0.0 { 0.0 } else { l.h - 3.0 }, w: l.w, h: 3.0 }, 0.0) }
         c.shape(line, s.theme.accent, 1.0, "")
     }
-    let note = if s.idle { "Drop a video here" } else if s.buffering { "Buffering ${std.f64.max(s.filled, 0.0).to_u64()}%" } else { "" }
-    if note != "" {
-        c.fade = 1.0
-        let logo = s.idle && l.h >= 320.0
-        // Half the height of the logo with the text.
-        let high: f64 = if logo { 116.0 } else { 32.0 }
-        if s.theme.bevel { c.box(Rect { x: l.w / 2.0 - 140.0, y: l.h / 2.0 - high, w: 280.0, h: 2.0 * high }, true, s.theme.panel, 0.0) }
-        if logo { c.logo(l.w / 2.0 - 48.0, l.h / 2.0 - 56.0, 96.0, s.theme.hat == "yes" || (s.theme.hat == "auto" && s.december)) }
-        c.text(l.w / 2.0, l.h / 2.0 + (if logo { 72.0 } else { 0.0 }), 5, 28.0, 1.0, "", note)
-    }
     c.out
+}
+
+/// Whether the texts of the bar have the picture behind them.
+priv fn State.over_picture(s: State) -> bool { !s.theme.bevel && (!s.theme.stamp || s.theme.shade.opacity < 0.7) }
+
+/// Behind the empty window: black with a red glow, and rings around the logo.
+priv fn State.backdrop(s: State, l: Layout, mut c: Canvas) {
+    let fade = c.fade
+    c.fade = 1.0
+    let all = c.path()
+    rect(mut all, Rect { x: 0.0, y: 0.0, w: l.w, h: l.h }, 0.0)
+    c.shape(all, Ink { color: s.theme.shade.color.clone() }, 1.0, "")
+    let x = l.w / 2.0
+    let y = l.h / 2.0 - 8.0
+    let glow = Path { round: 1.0 }
+    dot(mut glow, x, y, 60.0)
+    c.shape(glow, s.theme.accent, 0.22, "\\blur60")
+    let rings = Path { round: 1.0 }
+    for i in 0..8 {
+        let size = 130.0 + i.to_f64() * 70.0
+        dot(mut rings, x, y, size)
+        hole(mut rings, Rect { x: x - size + 1.5, y: y - size + 1.5, w: 2.0 * size - 3.0, h: 2.0 * size - 3.0 }, size - 1.5)
+    }
+    c.shape(rings, s.theme.text, 0.045, "")
+    c.fade = fade
 }
 
 /// The title bar.
@@ -529,7 +563,7 @@ priv fn State.head(s: State, l: Layout, mut c: Canvas) {
         c.box(Rect { x: -9.0, y: -9.0, w: l.w + 18.0, h: 45.0 }, true, s.theme.panel, 0.0)
         c.caption(Rect { x: 3.0, y: 3.0, w: l.w - 6.0, h: 28.0 }, fit(title, TEXT, free.w - 24.0))
     } else {
-        c.scrim(Rect { x: 0.0, y: 0.0, w: l.w, h: free.h }, s.theme.shade)
+        c.ground(Rect { x: 0.0, y: 0.0, w: l.w, h: free.h })
         c.text(MARGIN, free.h / 2.0, 4, TEXT, 1.0, "", fit(title, TEXT, free.w - MARGIN - INSET))
         if !s.maximized {
             // On a dark desktop a dark window would have no edge.
@@ -580,19 +614,33 @@ priv fn State.buttons(s: State, l: Layout, head: bool, mut c: Canvas) {
         if bevel {
             c.box(if head { r } else { inset(r, GAP) }, !down, s.theme.panel, if hot && enabled { 0.35 } else { 0.0 })
             if !enabled { c.shape(d, gray(), 1.0, c.embossed()); continue }
+        } else if s.theme.stamp {
+            let loud = spot.target == Target.Play || spot.target == Target.Update || (hot && spot.target == Target.Close)
+            let back = c.path()
+            if loud {
+                torn(mut back, inset(r, if hot && !down { 3.0 } else { 4.0 }))
+                c.shape(back, s.theme.accent, if down { 0.75 } else { 1.0 }, "")
+                c.shape(d, c.lit(), 1.0, "")
+                continue
+            }
+            if hot && enabled { c.plate(inset(r, 4.0), 0.0, if s.press == spot.target { 0.22 } else { 0.12 }) }
+            if spot.target == s.menu {
+                torn(mut back, Rect { x: r.x + 8.0, y: r.y + r.h - 6.0, w: r.w - 16.0, h: 2.0 })
+                c.shape(back, s.theme.accent, 1.0, "")
+            }
         } else if spot.target == Target.Update {
             // News: it stands out without the pointer on it.
             let back = c.path()
             dot(mut back, cx, mid, if hot { BUTTON / 2.0 - 1.0 } else { 16.0 })
             c.shape(back, s.theme.accent, if down { 0.75 } else { 1.0 }, "")
-            c.shape(d, on(s.theme.accent), 1.0, "")
+            c.shape(d, c.lit(), 1.0, "")
             continue
         } else if enabled && (hot || spot.target == s.menu) {
             let back = c.path()
             dot(mut back, cx, mid, BUTTON / 2.0 - 1.0)
             if spot.target == Target.Close {
                 c.shape(back, s.theme.accent, if down { 0.75 } else { 1.0 }, "")
-                c.shape(d, on(s.theme.accent), 1.0, "")
+                c.shape(d, c.lit(), 1.0, "")
                 continue
             }
             c.shape(back, ink, if s.press == spot.target { 0.28 } else { 0.16 }, "")
@@ -616,14 +664,14 @@ priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
         let field = Rect { x: l.time.x - 7.0, y: row + 6.0, w: l.time.w + 7.0, h: BUTTON - 12.0 }
         if field.w > 40.0 { c.box(field, false, s.theme.panel, 0.0) }
     } else {
-        c.scrim(Rect { x: 0.0, y: l.top - 10.0, w: l.w, h: l.h - l.top + 10.0 }, s.theme.shade)
+        c.ground(Rect { x: 0.0, y: l.top - 10.0, w: l.w, h: l.h - l.top + 10.0 })
     }
     if s.fullscreen && s.title != "" {
         if bevel {
             c.box(Rect { x: -9.0, y: -9.0, w: l.w + 18.0, h: 45.0 }, true, s.theme.panel, 0.0)
             c.caption(Rect { x: 3.0, y: 3.0, w: l.w - 6.0, h: 28.0 }, fit(s.title, TEXT, l.w - 30.0))
         } else {
-            c.scrim(Rect { x: 0.0, y: 0.0, w: l.w, h: 60.0 }, s.theme.shade)
+            c.ground(Rect { x: 0.0, y: 0.0, w: l.w, h: 60.0 })
             c.text(MARGIN, 34.0, 4, 26.0, 1.0, "", fit(s.title, 26.0, l.w - 2.0 * MARGIN))
         }
     }
@@ -641,10 +689,13 @@ priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
     if bevel {
         s.groove(Rect { x: seek.x, y: level - s.theme.line / 2.0 - 3.0, w: seek.w, h: s.theme.line + 6.0 }, parts, at, mut c)
         if s.duration > 0.0 { c.box(Rect { x: seek.x + half((seek.w - 11.0) * at), y: level - 12.0, w: 11.0, h: 24.0 }, true, s.theme.panel, if hot { 0.35 } else { 0.0 }) }
+    } else if s.theme.stamp {
+        s.weave(line, parts, at, mut c)
+        if s.duration > 0.0 { c.grip(line.x + half(line.w * at), level, if hot { 6.0 } else { 4.0 }, thick + 8.0) }
     } else {
         c.shape(c.progress(line, parts, 1.0), ink, 0.28, "")
     }
-    if s.duration > 0.0 && !bevel {
+    if s.duration > 0.0 && !bevel && !s.theme.stamp {
         c.shape(c.progress(line, parts, std.f64.clamp(s.cached / s.duration, 0.0, 1.0)), ink, 0.3, "")
         c.shape(c.progress(line, parts, at), accent, 1.0, "")
         let knob = c.path()
@@ -659,6 +710,11 @@ priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
         if bevel {
             c.box(track, false, s.theme.panel, 0.0)
             c.box(Rect { x: track.x + (track.w - 11.0) * level, y: mid - 11.0, w: 11.0, h: 22.0 }, true, s.theme.panel, if over == Target.Volume { 0.35 } else { 0.0 })
+        } else if s.theme.stamp {
+            let r = Rect { y: mid - 4.0, h: 8.0, ..track }
+            c.shape(c.hatch(r), s.theme.text, 0.3, "")
+            c.shape(c.progress(r, [(0.0, 1.0)], level), ink, 0.92, "")
+            c.grip(r.x + r.w * level, mid, if over == Target.Volume { 6.0 } else { 4.0 }, 16.0)
         } else {
             c.shape(c.progress(track, [(0.0, 1.0)], 1.0), ink, 0.28, "")
             c.shape(c.progress(track, [(0.0, 1.0)], level), ink, 1.0, "")
@@ -679,7 +735,7 @@ priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
     if hot {
         let t = seek.fraction(x) * s.duration
         let title = if s.chapter_at(t) is .Some(i) { fit(s.chapters[i].title, SMALL, l.w - 4.0 * MARGIN) } else { "" }
-        if bevel { return c.tip(l, x, clock(t), if title == "" { "" } else { "   $title" }) }
+        if bevel || s.theme.stamp { return c.tip(l, x, clock(t), if title == "" { "" } else { "   $title" }) }
         let reach = MARGIN + std.f64.max(width(title, SMALL), 60.0) / 2.0
         let mark = std.f64.clamp(x, std.f64.min(reach, l.w / 2.0), std.f64.max(l.w - reach, l.w / 2.0))
         c.text(mark, l.top, 2, 24.0, 1.0, "\\b1", clock(t))
@@ -689,7 +745,7 @@ priv fn State.bar(s: State, l: Layout, mut c: Canvas) {
     let hint = s.hint(over)
     if hint.0 != "" && s.enabled(over) {
         let r = l.find(over)
-        if bevel { return c.tip(l, r.x + r.w / 2.0, hint.0, if hint.1 == "" { "" } else { "   ${escape(hint.1)}" }) }
+        if bevel || s.theme.stamp { return c.tip(l, r.x + r.w / 2.0, hint.0, if hint.1 == "" { "" } else { "   ${escape(hint.1)}" }) }
         let left = r.x < l.w / 2.0
         let edge = if left { std.f64.max(r.x + INSET, MARGIN) } else { std.f64.min(r.x + r.w - INSET, l.w - MARGIN) }
         let key = if hint.1 == "" { "" } else { "${c.tint(0.65)}   ${escape(hint.1)}" }
@@ -715,6 +771,24 @@ priv fn State.groove(s: State, r: Rect, parts: Vec<(f64, f64)>, at: f64, mut c: 
         if p.0 > 0.0 { rect(mut ticks, Rect { x: c.snap(r.x + r.w * p.0), y: r.y + r.h + 1.0, w: c.pixel, h: 4.0 }, 0.0) }
     }
     c.shape(ticks, s.theme.text, 1.0, "")
+}
+
+/// The seek line as the website shows a benchmark: red so far, hatched after that, brighter where
+/// the stream is loaded. The hatching stands still, only the red part moves.
+priv fn State.weave(s: State, r: Rect, parts: Vec<(f64, f64)>, at: f64, mut c: Canvas) {
+    let lines = c.hatch(r)
+    let loaded = c.path()
+    rect(mut loaded, Rect { w: if s.duration > 0.0 { r.w * std.f64.clamp(s.cached / s.duration, 0.0, 1.0) } else { 0.0 }, ..r }, 0.0)
+    c.shape(loaded, s.theme.text, 0.14, "")
+    c.shape(lines, s.theme.text, 0.3, "")
+    let cuts = c.path()
+    for p in parts {
+        if p.0 > 0.0 { rect(mut cuts, Rect { x: r.x + r.w * p.0 - 1.5, w: 3.0, ..r }, 0.0) }
+    }
+    c.shape(c.progress(r, [(0.0, 1.0)], at), s.theme.accent, 1.0, "")
+    // The same stripes again: a texture on the red.
+    c.shape(lines, Ink { color: s.theme.shade.color.clone() }, 0.25, "")
+    c.shape(cuts, Ink { color: s.theme.shade.color.clone() }, 1.0, "")
 }
 
 /// What a control does and its key.
@@ -756,9 +830,15 @@ priv fn State.panel(s: State, l: Layout, mut c: Canvas) {
         let d = c.path()
         rect(mut d, p, 14.0)
         c.shape(d, Ink { color: "000000" }, 0.5, "\\blur14")
+        if s.theme.stamp {
+            let rule = c.path()
+            rect(mut rule, inset(p, -c.edge()), 0.0)
+            hole(mut rule, p, 0.0)
+            c.shape(rule, s.theme.text, 0.2, "")
+        }
         c.shape(d, s.theme.panel, 1.0, "")
         c.halo = s.theme.panel.opacity < 0.7
-        c.text(p.x + 18.0, p.y + HEADER / 2.0 + 2.0, 4, SMALL, 0.65, "", title)
+        if s.theme.stamp { c.text(p.x + 18.0, p.y + HEADER / 2.0 + 2.0, 4, SMALL, 1.0, "\\b1", std.text.upper(title)) } else { c.text(p.x + 18.0, p.y + HEADER / 2.0 + 2.0, 4, SMALL, 0.65, "", title) }
     }
     if s.menu == Target.Look { s.look_lines(l, mut c) } else { s.track_lines(l, mut c) }
     let entries = s.lines()
@@ -769,14 +849,14 @@ priv fn State.panel(s: State, l: Layout, mut c: Canvas) {
         rect(mut bar, Rect { x: p.x + p.w - 6.0, y: p.y + HEADER + high * l.first.to_f64() / all, w: 3.0, h: high * l.rows.to_f64() / all }, 1.5)
         c.shape(bar, s.theme.text, 0.4, "")
     }
-    c.halo = !s.theme.bevel
+    c.halo = s.over_picture()
 }
 
 priv fn State.track_lines(s: State, l: Layout, mut c: Canvas) {
     let entries = s.entries(s.menu)
     let over = s.hit()
     let current = s.current(s.menu)
-    let lit = on(s.theme.accent)
+    let lit = c.lit()
     for spot in l.spots {
         if spot.target is .Row(i) {
             let r = spot.r
@@ -791,14 +871,21 @@ priv fn State.track_lines(s: State, l: Layout, mut c: Canvas) {
                 c.plate(r, 8.0, if s.press == over { 0.2 } else { 0.1 })
             }
             let on = if current is .Some(n) { n == i } else { false }
+            let stamp = on && s.theme.stamp
+            if stamp {
+                let back = c.path()
+                torn(mut back, Rect { x: r.x + 6.0, y: r.y + 3.0, w: r.w - 12.0, h: r.h - 6.0 })
+                c.shape(back, s.theme.accent, 1.0, "")
+                c.ink = lit.clone()
+            }
             if on {
                 let check = c.path()
                 polygon(mut check, r.x + 20.0, mid, 0.7, [-6.0, 0.4, -4.6, -1.0, -2.0, 1.6, 4.6, -5.0, 6.0, -3.6, -2.0, 4.4])
-                c.shape(check, if !s.theme.bevel { s.theme.accent } else if hot { lit } else { s.theme.text }, 1.0, "")
+                c.shape(check, if stamp { lit } else if !s.theme.bevel { s.theme.accent } else if hot { lit } else { s.theme.text }, 1.0, "")
             }
             let lang = fit(entries[i].lang, SMALL, 70.0)
             let room = r.w - 40.0 - 16.0 - (if lang == "" { 0.0 } else { width(lang, SMALL) + 12.0 })
-            c.text(r.x + 40.0, mid, 4, TEXT, if on { 1.0 } else { 0.85 }, "", fit(entries[i].title, TEXT, room))
+            c.text(r.x + 40.0, mid, 4, TEXT, if on { 1.0 } else { 0.85 }, if stamp { "\\b1" } else { "" }, fit(entries[i].title, TEXT, room))
             if lang != "" { c.text(r.x + r.w - 16.0, mid, 6, SMALL, 0.65, "", lang) }
             c.ink = s.theme.text.clone()
         }
@@ -812,7 +899,7 @@ priv fn State.look_lines(s: State, l: Layout, mut c: Canvas) {
         let mid = l.panel.y + HEADER + (n - l.first).to_f64() * ROW + ROW / 2.0
         match n {
             HEADING => {
-                c.text(left, mid + 2.0, 4, SMALL, 0.65, "", LINES[n].0)
+                if s.theme.stamp { c.text(left, mid + 2.0, 4, SMALL, 1.0, "\\b1", std.text.upper(LINES[n].0)) } else { c.text(left, mid + 2.0, 4, SMALL, 0.65, "", LINES[n].0) }
                 let from = left + width(LINES[n].0, SMALL) + 8.0
                 if s.theme.bevel { c.box(Rect { x: from, y: mid + 1.0, w: l.panel.x + l.panel.w - 10.0 - from, h: 2.0 * c.edge() }, false, s.theme.panel, 0.0) }
             }
@@ -860,7 +947,14 @@ priv fn State.look_lines(s: State, l: Layout, mut c: Canvas) {
                     c.text(left, mid, 4, TEXT, if enabled { 0.85 } else { 0.35 }, "", if n == UPDATE { fit(s.news(), TEXT, r.w - 32.0 - width(s.running(), SMALL)) } else { LINES[n].0.clone() })
                     if n == UPDATE { c.text(r.x + r.w - 12.0, mid, 6, SMALL, 0.5, "", s.running()) }
                 }
-                _ => {
+                _ => if s.theme.stamp {
+                    // Tabs: a rule under each, a torn red one under the chosen.
+                    let rule = c.path()
+                    let under = Rect { x: r.x + 4.0, y: mid + 11.0, w: r.w - 8.0, h: if on { 2.0 } else { c.edge() } }
+                    if on { torn(mut rule, under) } else { rect(mut rule, under, 0.0) }
+                    c.shape(rule, if on { s.theme.accent } else { s.theme.text }, if on { 1.0 } else if hot { 0.6 } else { 0.25 }, "")
+                    c.text(x, mid, 5, SMALL, if on || hot { 1.0 } else { 0.6 }, "", std.text.upper(choice(n, i)))
+                } else {
                     c.plate(Rect { x: r.x + 1.0, y: mid - 14.0, w: r.w - 2.0, h: 28.0 }, 8.0, if on { 0.2 } else { glow })
                     c.text(x, mid, 5, SMALL, if !enabled { 0.35 } else if on { 1.0 } else { 0.7 }, "", choice(n, i))
                 }
@@ -971,10 +1065,18 @@ pub fn clock(seconds: f64) -> str {
     out
 }
 
+/// The style that a value of `ui-style` means: without one, or with "default", the first.
+priv fn named(v: str) -> str { if v == "" || v == "default" { "blood" } else { v.clone() } }
+
 /// A ready-made look by its name in `ui-style`.
 priv fn style(name: str) -> Option<Theme> {
-    match name {
-        "" | "default" => .Some(Theme {})
+    match named(name) {
+        // The website of the language: black, square, red, and letters of one width.
+        "blood" => .Some(Theme {
+            text: Ink { color: "F2F2F2" }, panel: Ink { color: "050505", opacity: 0.961 }, shade: Ink { color: "030303", opacity: 0.961 }
+            round: 0.0, line: 10.0, font: look.MONO, stamp: true
+        })
+        "clean" => .Some(Theme {})
         // One row and smaller: covers half as much of the picture.
         "compact" => .Some(Theme { rows: 1.0, scale: 0.85 })
         // White only, a thin line, and no button that a key replaces well.
@@ -1000,7 +1102,7 @@ priv fn style(name: str) -> Option<Theme> {
 /// The controller's settings out of mpv's `script-opts`, and what was wrong with them. A
 /// wrong value leaves the style's own.
 pub fn theme(opts: str) -> (Theme, Vec<str>) {
-    let t = style(script_opt(opts, "ui-style")) ?? Theme {}
+    let t = style(script_opt(opts, "ui-style")) ?? style("") ?? Theme {}
     let size: f64 = 1.0
     let wrong: Vec<str> = []
     for entry in std.text.split(opts, ",") {
@@ -1026,6 +1128,10 @@ pub fn theme(opts: str) -> (Theme, Vec<str>) {
                 t.bevel = v == "yes"
                 true
             }
+            "ui-stamp" => if v != "yes" && v != "no" { false } else {
+                t.stamp = v == "yes"
+                true
+            }
             "ui-hide-delay" => read_number(v, 0.1, 3600.0, mut t.hide_delay)
             "ui-fade" => read_number(v, 0.0, 5.0, mut t.fade)
             "ui-visibility" => if v != "auto" && v != "always" && v != "never" { false } else {
@@ -1046,18 +1152,19 @@ pub fn theme(opts: str) -> (Theme, Vec<str>) {
         if !ok { wrong.push("$name=$v: ${expected(name)}") }
     }
     t.scale *= size
+    if t.bevel { t.stamp = false }
     (t, wrong)
 }
 
 priv fn expected(name: str) -> str {
     match name {
-        "ui-style" => "expected default, compact, minimal, cozy or retro"
+        "ui-style" => "expected blood, clean, compact, minimal, cozy or retro"
         "ui-scale" => "expected a number from 0.5 to 3"
         "ui-round" => "expected a number from 0 to 2"
         "ui-line" => "expected a number from 1 to 12"
         "ui-rows" => "expected 1 or 2"
         "ui-font" => "expected the name of a font"
-        "ui-bevel" => "expected yes or no"
+        "ui-bevel" | "ui-stamp" => "expected yes or no"
         "ui-hide-delay" => "expected seconds from 0.1 to 3600"
         "ui-fade" => "expected seconds from 0 to 5"
         "ui-visibility" => "expected auto, always or never"
@@ -1315,6 +1422,67 @@ priv fn Canvas.scrim(mut c: Canvas, r: Rect, ink: Ink) {
     c.shape(d, ink, 1.0, "\\blur50")
 }
 
+/// What the bar and the title stand on, at an edge of the window.
+priv fn Canvas.ground(mut c: Canvas, r: Rect) {
+    if !c.theme.stamp { return c.scrim(r, c.theme.shade.clone()) }
+    let d = c.path()
+    rect(mut d, r, 0.0)
+    c.shape(d, c.theme.shade.clone(), 1.0, "")
+    let rule = c.path()
+    rect(mut rule, Rect { y: if r.y <= 0.0 { r.h - c.edge() } else { r.y }, h: c.edge(), ..r }, 0.0)
+    c.shape(rule, c.theme.text.clone(), 0.14, "")
+}
+
+/// Diagonal stripes in a rectangle.
+priv fn Canvas.hatch(c: Canvas, r: Rect) -> Path {
+    let d = c.path()
+    let foot = 0.0 - (r.h / STRIPE).floor() * STRIPE
+    while foot < r.w - 2.0 {
+        // Cut off at the left and right edge.
+        let low = std.f64.max(foot, 0.0)
+        let high = std.f64.min(foot + r.h, r.w - 2.0)
+        d.out.push("m")
+        point(mut d, r.x + high, r.y + r.h - high + foot)
+        d.out.push(" l")
+        point(mut d, r.x + high + 2.0, r.y + r.h - high + foot)
+        point(mut d, r.x + low + 2.0, r.y + r.h - low + foot)
+        point(mut d, r.x + low, r.y + r.h - low + foot)
+        d.out.push(" ")
+        foot += STRIPE
+    }
+    d
+}
+
+/// The upright handle of a line.
+priv fn Canvas.grip(mut c: Canvas, x: f64, y: f64, w: f64, h: f64) {
+    let d = c.path()
+    rect(mut d, Rect { x: x - w / 2.0, y: y - h / 2.0, w, h }, 0.0)
+    c.shape(d, c.theme.text.clone(), 1.0, "")
+}
+
+/// Capitals on a torn piece of the accent color, around a point; `more` is paler.
+priv fn Canvas.stamp(mut c: Canvas, x: f64, y: f64, h: f64, size: f64, what: str, more: str) {
+    let wide = stamped("$what$more", size)
+    let d = c.path()
+    torn(mut d, Rect { x: x - wide / 2.0, y: y - h / 2.0, w: wide, h })
+    c.shape(d, c.theme.accent.clone(), 1.0, "")
+    c.ink = c.lit()
+    let halo = c.halo
+    c.halo = false
+    c.text(x, y, 5, size, 1.0, "\\b1", "\u{200E}${std.text.upper(what)}${c.tint(0.65)}${std.text.upper(more)}")
+    c.halo = halo
+    c.ink = c.theme.text.clone()
+}
+
+/// Width of a stamp. `letter` makes a character of a font with one width at most this wide; in others
+/// capitals can be wider.
+priv fn stamped(text: str, size: f64) -> f64 {
+    std.f64.max(std.text.str_width(text).to_f64() * size * 0.39, snug(std.text.upper(text), size)) + size
+}
+
+/// Black or white, for what stands on the accent color. A stamp is black as long as that can be read.
+priv fn Canvas.lit(c: Canvas) -> Ink { on(c.theme.accent, if c.theme.stamp { 0.15 } else { 0.35 }) }
+
 /// `anchor` is an ASS alignment; `text` must already be safe for ASS.
 priv fn Canvas.text(mut c: Canvas, x: f64, y: f64, anchor: u64, size: f64, opacity: f64, tags: str, text: str) {
     let t = c.theme
@@ -1357,13 +1525,17 @@ priv fn Canvas.caption(mut c: Canvas, r: Rect, text: str) {
     let d = c.path()
     rect(mut d, r, 0.0)
     c.shape(d, c.theme.accent.clone(), 1.0, "")
-    c.ink = on(c.theme.accent)
+    c.ink = c.lit()
     c.text(r.x + 9.0, r.y + r.h / 2.0, 4, TEXT, 1.0, "\\b1", text)
     c.ink = c.theme.text.clone()
 }
 
 /// A tooltip that stands on the bar around `x`; `more` is paler.
 priv fn Canvas.tip(mut c: Canvas, l: Layout, x: f64, what: str, more: str) {
+    if c.theme.stamp {
+        let side = std.f64.min(stamped("$what$more", SMALL) / 2.0 + 16.0, l.w / 2.0)
+        return c.stamp(std.f64.clamp(x, side, l.w - side), l.top - 30.0, 28.0, SMALL, what, more)
+    }
     let wide = snug("$what$more", SMALL) + 16.0
     let room = std.f64.max(l.w - wide - 12.0, 0.0)
     let r = Rect { x: c.snap(std.f64.clamp(x - wide / 2.0, 6.0, 6.0 + room)), y: c.snap(l.top - 38.0), w: c.snap(wide), h: c.snap(28.0) }
@@ -1404,15 +1576,15 @@ priv fn black() -> Ink { Ink { color: "000000" } }
 
 priv fn gray() -> Ink { Ink { color: "808080" } }
 
-/// White or black, whichever reads better on a color.
-priv fn on(ink: Ink) -> Ink {
+/// White on a color, or black from the luminance `limit` up.
+priv fn on(ink: Ink, limit: f64) -> Ink {
     // Luminance, with squares in place of the exact curve.
     let light: f64 = 0.0
     for part in [(4u64, 0.2126f64), (2, 0.7152), (0, 0.0722)] {
         let v = (try { std.num.parse_u64_radix(ink.color[part.0..part.0 + 2], 16)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }).to_f64() / 255.0
         light += v * v * part.1
     }
-    if light > 0.35 { black() } else { white() }
+    if light > limit { black() } else { white() }
 }
 
 priv fn inset(r: Rect, by: f64) -> Rect { Rect { x: r.x + by, y: r.y + by, w: r.w - 2.0 * by, h: r.h - 2.0 * by } }
@@ -1464,6 +1636,29 @@ priv fn rect(mut d: Path, r: Rect, radius: f64) {
 priv fn hole(mut d: Path, r: Rect, radius: f64) { polygon(mut d, r.x, r.y, radius, [0.0, 0.0, 0.0, r.h, r.w, r.h, r.w, 0.0]) }
 
 priv fn dot(mut d: Path, x: f64, y: f64, r: f64) { rect(mut d, Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, r) }
+
+/// A rectangle whose upper and lower edges are torn off. The tears stand still.
+priv fn torn(mut d: Path, r: Rect) {
+    let above: Vec<f64> = []
+    let below: Vec<f64> = []
+    for side in [(0u64, true), (5, false)] {
+        let x: f64 = 0.0
+        let i = side.0
+        while x < r.w {
+            let tear = TEARS[i % TEARS.len()]
+            let to = std.f64.min(x + tear.0, r.w)
+            if side.1 { for v in [x, -tear.1, to, -tear.1] { above.push(v) } } else { for v in [x, r.h + tear.1, to, r.h + tear.1] { below.push(v) } }
+            x = to
+            i += 1
+        }
+    }
+    let n = below.len() / 2
+    for i in 0..n {
+        above.push(below[2 * (n - 1 - i)])
+        above.push(below[2 * (n - 1 - i) + 1])
+    }
+    polygon(mut d, r.x, r.y, 0.0, above)
+}
 
 /// The part of a line up to `at`, with a gap between its pieces.
 priv fn Canvas.progress(c: Canvas, line: Rect, parts: Vec<(f64, f64)>, at: f64) -> Path {
