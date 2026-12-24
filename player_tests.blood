@@ -31,11 +31,13 @@ test "every control is hit at its center, stays in the window and overlaps no ot
         for border in [true, false] {
             let s = sample(size.0, size.1)
             s.border = border
+            // With a newer version there is one more button and one more line.
+            if !border { s.ready = "v9.9.9" }
             s.menu = menu
             s.theme = theme("ui-style=${look.1}").0
             let l = s.layout()
             // The lowest windows have room for two of the three lines.
-            assert if menu == Target.None { l.rows == 0 } else { l.rows == s.lines() || (l.rows >= 2 && l.h < 460.0) }
+            assert if menu == Target.None { l.rows == 0 } else { l.rows == s.lines() || (l.rows >= 2 && l.h < 500.0) }
             for i in 0..l.spots.len() {
                 let spot = l.spots[i]
                 let r = spot.r
@@ -55,6 +57,7 @@ test "every control is hit at its center, stays in the window and overlaps no ot
                 assert l.find(needed).w > 0.0
             }
             assert l.time.x + l.time.w <= l.find(Target.Audio).x && !l.time.has(l.find(Target.Seek).x, l.time.y)
+            assert (l.find(Target.Update).w > 0.0) == !border
             for own in [Target.Title, Target.Minimize, Target.Maximize, Target.Close] { assert (l.find(own).w > 0.0) == !border }
             assert border || l.panel.h == 0.0 || l.panel.y >= l.find(Target.Title).h
         }
@@ -331,6 +334,18 @@ test "hints name the keys that work" {
         {"key":"m","cmd":"ignore","priority":11},{"key":"S","cmd":"cycle sub","priority":11},{"key":"MBTN_RIGHT","cmd":"cycle fullscreen","priority":-1}]
         """)?)
     assert k[0] == "Space" && k[3] == "" && k[7] == "Shift+S" && k[8] == ""
+}
+
+test "the menu offers a look for an update, or the restart into one" {
+    let s = sample(1280.0, 720.0)
+    s.menu = Target.Look
+    assert s.lines() == UPDATE
+    s.update = "Check for updates"
+    assert s.lines() == UPDATE + 1 && s.enabled(Target.Pick(UPDATE, 0))
+    s.update = "Downloading v9.9.9..."
+    assert !s.enabled(Target.Pick(UPDATE, 0))
+    s.ready = "v9.9.9"
+    assert s.enabled(Target.Pick(UPDATE, 0)) && s.news() == "Restart to update to v9.9.9"
 }
 
 namespace look

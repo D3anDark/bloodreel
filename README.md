@@ -35,8 +35,8 @@ Take the file for your system from the newest entry under [**Releases**](../../r
 
 The packages are not signed, so Windows and macOS will warn. [More about each package](docs/details.md#packages)
 
-From `v0.0.2` on, Bloodreel updates itself: it looks for a new release once a day and uses it from the
-next start. [How that works, and how to turn it off](docs/details.md#updates)
+From `v0.0.2` on, Bloodreel updates itself: it looks for a new release once a day, says when one is
+ready, and restarts into it at the press of a button. [How that works, and how to turn it off](docs/details.md#updates)
 
 ## Use
 

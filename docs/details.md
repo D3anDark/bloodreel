@@ -110,7 +110,11 @@ lies in its own directory, and hands over to that one.
 Once a day, after ten seconds of running, the player asks GitHub for the list of releases, in the
 background. A newer package is downloaded, compared with the SHA-256 that GitHub gives for it, unpacked
 and started once without a window. Only then is it used, from the next start on. The playing video is
-never interrupted.
+never interrupted: the player says that the version is ready, and shows a button for it in the controller.
+
+- The button restarts the player into the new version. The files, the place in the playing one, full
+  screen and pause stay. A player started from a terminal is no longer tied to it after that.
+- `Check for updates`, the last line of the Appearance menu, looks at once and says how it goes.
 
 - `bloodreel --update` does it now and says what happened. `bloodreel --version` shows what runs.
 - `ui-update=no` in `look.conf` turns the daily look off. `--no-config` never updates. A version that

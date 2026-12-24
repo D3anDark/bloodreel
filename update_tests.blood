@@ -28,6 +28,14 @@ test "a version that did not survive its start is skipped for a day" {
             let mark = marker(dir, "v0.0.10")
             std.sys.write_text(mark, "")?
             assert successor(dir, "v0.0.1") == "v0.0.10"
+            let chores = Chores { dir: dir.clone() }
+            assert chores.ready() == "v0.0.10" && Chores {}.ready() == "" && chores.status(DAY_NS.to_u64()) == ""
+            let note = std.path.join(dir, "checked")
+            std.sys.write_text(note, "v0.0.10 is the newest version")?
+            // Written before the look began, unless a look is still going on.
+            assert chores.status(DAY_NS.to_u64()) == "v0.0.10 is the newest version" && chores.status(0) == ""
+            std.sys.write_text(note, "Checking for updates...")?
+            assert chores.status(0) == "Checking for updates..."
             assert age(mark) < DAY_NS && age(marker(dir, "v0.0.9")) == std.i64.MAX
         }?
     }

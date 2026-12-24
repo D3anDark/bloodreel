@@ -5,7 +5,7 @@ namespace osc
 // keep one size on screen whatever the window is.
 
 @derive(Copy, Eq)
-pub enum Target { None, Bar, Seek, Play, Previous, Next, Mute, Volume, Audio, Sub, Look, Fullscreen, Title, Minimize, Maximize, Close, Panel, Row(u64), Pick(u64, u64) }
+pub enum Target { None, Bar, Seek, Play, Previous, Next, Mute, Volume, Audio, Sub, Look, Fullscreen, Update, Title, Minimize, Maximize, Close, Panel, Row(u64), Pick(u64, u64) }
 
 /// A line of a track menu. `id` is mpv's track number as text, or "no".
 pub struct Track { id: str, title: str, lang: str, selected: bool }
@@ -96,6 +96,10 @@ pub struct State {
     keys: Vec<str> = []
     /// There is a look.conf to open.
     editable: bool = false
+    /// The version that a restart brings, "" for none.
+    ready: str = ""
+    /// What the last line of the Appearance menu says; "" where the player cannot update.
+    update: str = ""
     /// Fonts fill the same size differently: this factor, from `letter`, evens them out.
     letter: f64 = 1.0
     /// `osd-font`.
@@ -161,10 +165,10 @@ const SIZE: u64 = 9
 const STYLE: u64 = 10
 
 /// Lines of the Appearance menu: a label, how many choices, and the width of one.
-const LINES: [(str, u64, f64); 10] = [
+const LINES: [(str, u64, f64); 11] = [
     ("", 5, 65.6), ("Size", 3, 60.0), ("Color", 5, 32.0)
     ("Subtitles", 0, 0.0), ("Size", 2, 36.0), ("Color", 5, 32.0), ("Background", 3, 60.0), ("Weight", 2, 76.0)
-    ("Reset to defaults", 1, 328.0), ("More settings in look.conf", 1, 328.0)
+    ("Reset to defaults", 1, 328.0), ("More settings in look.conf", 1, 328.0), ("", 1, 328.0)
 ]
 const UI_STYLE: u64 = 0
 const UI_SIZE: u64 = 1
@@ -177,6 +181,8 @@ const SUB_WEIGHT: u64 = 7
 pub const RESET: u64 = 8
 /// Opens the file.
 pub const MORE: u64 = 9
+/// Looks for an update, or restarts into it.
+pub const UPDATE: u64 = 10
 /// Room for the number between minus and plus.
 const NUMBER: f64 = 52.0
 
@@ -236,7 +242,7 @@ pub fn State.layout(s: State) -> Layout {
     let head: f64 = if !s.titled() { 0.0 } else if s.theme.bevel { 34.0 } else { 48.0 }
     // A window too small for the controls shrinks them all instead of losing the essential ones.
     let wanted = std.f64.max(s.hidpi, s.h / 900.0) * s.theme.scale
-    let fitting = std.f64.max(std.f64.min(wanted, std.f64.min(s.w / 430.0, s.h / (230.0 + head))), 0.001)
+    let fitting = std.f64.max(std.f64.min(wanted, std.f64.min(s.w / (if s.ready == "" { 430.0 } else { 430.0 + BUTTON }), s.h / (230.0 + head))), 0.001)
     let h = std.f64.max((s.h / fitting).round(), 1.0)
     let scale = std.f64.max(s.h / h, 0.001)
     let w = s.w / scale
@@ -245,7 +251,7 @@ pub fn State.layout(s: State) -> Layout {
 
     let right = w - INSET
     let corner: Vec<Spot> = []
-    for b in [(Target.Fullscreen, true), (Target.Look, true), (Target.Sub, s.sub.len() > 1), (Target.Audio, s.audio.len() > 1)] {
+    for b in [(Target.Fullscreen, true), (Target.Look, true), (Target.Sub, s.sub.len() > 1), (Target.Audio, s.audio.len() > 1), (Target.Update, s.ready != "")] {
         if b.1 && !s.hides(b.0) {
             right -= BUTTON
             corner.push(Spot { target: b.0, r: Rect { x: right, y: row, w: BUTTON, h: BUTTON } })
@@ -266,7 +272,7 @@ pub fn State.layout(s: State) -> Layout {
     let entries = s.lines()
     if entries > 0 {
         let bottom = top - 8.0
-        rows = std.f64.clamp((bottom - head - HEADER - 2.0 * PAD) / ROW, 1.0, 10.0).to_u64()
+        rows = std.f64.clamp((bottom - head - HEADER - 2.0 * PAD) / ROW, 1.0, 11.0).to_u64()
         if rows > entries { rows = entries }
         first = if s.scroll > entries - rows { entries - rows } else { s.scroll }
         let high = HEADER + rows.to_f64() * ROW + PAD
@@ -377,6 +383,7 @@ pub fn State.enabled(s: State, target: Target) -> bool {
             now != s.base
         }
         .Pick(MORE, _) => s.editable
+        .Pick(UPDATE, _) => s.ready != "" || !s.update.ends_with("...")
         _ => true
     }
 }
@@ -386,7 +393,7 @@ pub fn State.lines(s: State) -> u64 {
     match s.menu {
         .Audio => s.audio.len()
         .Sub => s.sub.len()
-        .Look => LINES.len()
+        .Look => if s.ready == "" && s.update == "" { UPDATE } else { LINES.len() }
         _ => 0
     }
 }
@@ -562,6 +569,7 @@ priv fn State.buttons(s: State, l: Layout, head: bool, mut c: Canvas) {
             .Sub => icon_subtitles(mut d, cx, mid, (s.current(Target.Sub) ?? 0) > 0)
             .Look => icon_gear(mut d, cx, mid)
             .Fullscreen => icon_fullscreen(mut d, cx, mid, s.fullscreen)
+            .Update => icon_restart(mut d, cx, mid)
             .Minimize => icon_minimize(mut d, cx, mid, bevel)
             .Maximize => icon_maximize(mut d, cx, mid, s.maximized, bevel)
             .Close => icon_close(mut d, cx, mid)
@@ -570,6 +578,13 @@ priv fn State.buttons(s: State, l: Layout, head: bool, mut c: Canvas) {
         if bevel {
             c.box(if head { r } else { inset(r, GAP) }, !down, s.theme.panel, if hot && enabled { 0.35 } else { 0.0 })
             if !enabled { c.shape(d, gray(), 1.0, c.embossed()); continue }
+        } else if spot.target == Target.Update {
+            // News: it stands out without the pointer on it.
+            let back = c.path()
+            dot(mut back, cx, mid, if hot { BUTTON / 2.0 - 1.0 } else { 16.0 })
+            c.shape(back, s.theme.accent, if down { 0.75 } else { 1.0 }, "")
+            c.shape(d, on(s.theme.accent), 1.0, "")
+            continue
         } else if enabled && (hot || spot.target == s.menu) {
             let back = c.path()
             dot(mut back, cx, mid, BUTTON / 2.0 - 1.0)
@@ -712,6 +727,7 @@ priv fn State.hint(s: State, target: Target) -> (str, str) {
         .Sub => "Subtitles"
         .Look => "Appearance"
         .Fullscreen => if s.fullscreen { "Leave full screen" } else { "Full screen" }
+        .Update => s.news()
         _ => ""
     }
     let key = ""
@@ -798,7 +814,7 @@ priv fn State.look_lines(s: State, l: Layout, mut c: Canvas) {
                 let from = left + width(LINES[n].0, SMALL) + 8.0
                 if s.theme.bevel { c.box(Rect { x: from, y: mid + 1.0, w: l.panel.x + l.panel.w - 10.0 - from, h: 2.0 * c.edge() }, false, s.theme.panel, 0.0) }
             }
-            RESET | MORE => ()
+            RESET | MORE | UPDATE => ()
             _ => c.text(left, mid, 4, TEXT, 0.85, "", LINES[n].0)
         }
     }
@@ -837,9 +853,9 @@ priv fn State.look_lines(s: State, l: Layout, mut c: Canvas) {
                         c.shape(ring, s.theme.text, 0.92, "")
                     }
                 }
-                RESET | MORE => {
+                RESET | MORE | UPDATE => {
                     c.plate(r, 8.0, glow)
-                    c.text(left, mid, 4, TEXT, if enabled { 0.85 } else { 0.35 }, "", LINES[n].0)
+                    c.text(left, mid, 4, TEXT, if enabled { 0.85 } else { 0.35 }, "", if n == UPDATE { fit(s.news(), TEXT, r.w - 24.0) } else { LINES[n].0.clone() })
                 }
                 _ => {
                     c.plate(Rect { x: r.x + 1.0, y: mid - 14.0, w: r.w - 2.0, h: 28.0 }, 8.0, if on { 0.2 } else { glow })
@@ -862,6 +878,9 @@ priv fn State.push_step(s: State, i: u64, r: Rect, mid: f64, alpha: f64, mut c: 
     }
     c.shape(d, s.theme.text, alpha, "")
 }
+
+/// About updates: what a press on it does, or how the last one went.
+pub fn State.news(s: State) -> str { if s.ready == "" { s.update.clone() } else { "Restart to update to ${s.ready}" } }
 
 /// What a button of the Appearance menu says.
 priv fn choice(line: u64, i: u64) -> str {
@@ -901,7 +920,7 @@ priv fn State.push_choice(s: State, line: u64, i: u64, r: Rect, hot: bool, mut c
         return
     }
     if !enabled { c.ink = gray() }
-    c.text(x + sink, mid + sink, 5, SMALL, 1.0, if enabled { "" } else { c.embossed() }, choice(line, i))
+    c.text(x + sink, mid + sink, 5, SMALL, 1.0, if enabled { "" } else { c.embossed() }, if line == UPDATE { fit(s.news(), SMALL, r.w - 16.0) } else { choice(line, i) })
     c.ink = s.theme.text.clone()
 }
 
@@ -1525,6 +1544,23 @@ priv fn icon_gear(mut d: Path, x: f64, y: f64) {
     }
     polygon(mut d, x, y, 0.8, points)
     hole(mut d, Rect { x: x - 3.4, y: y - 3.4, w: 6.8, h: 6.8 }, 3.4)
+}
+
+/// An arrow that goes around.
+priv fn icon_restart(mut d: Path, x: f64, y: f64) {
+    let ring: Vec<f64> = []
+    for i in 0..36 {
+        // Out along the outer edge and back along the inner one.
+        let out = i < 18
+        let angle = (if out { i } else { 35 - i }).to_f64() * 17.0 * 0.0174533
+        let radius: f64 = if out { 8.0 } else { 5.8 }
+        ring.push(radius * std.f64.cos(angle))
+        ring.push(radius * std.f64.sin(angle))
+    }
+    polygon(mut d, x, y, 0.0, ring)
+    let cos = std.f64.cos(289.0 * 0.0174533)
+    let sin = std.f64.sin(289.0 * 0.0174533)
+    polygon(mut d, x + 6.9 * cos, y + 6.9 * sin, 0.0, [4.2 * cos, 4.2 * sin, -5.6 * sin, 5.6 * cos, -4.2 * cos, -4.2 * sin])
 }
 
 /// Corners pointing out, or in while the window already fills the screen.

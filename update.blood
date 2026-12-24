@@ -20,10 +20,12 @@ pub struct Failed { why: str }
 pub struct Chores {
     /// The marker to remove.
     marker: str = ""
-    /// Changes when somebody looks for an update.
-    checked: str = ""
-    /// The program that does so.
+    /// Where newer versions are.
+    dir: str = ""
+    /// The program that looks for them.
     updater: str = ""
+    /// The one to start again.
+    program: str = ""
 }
 
 struct Release { version: str, url: str, digest: str }
@@ -111,11 +113,13 @@ priv fn successor(dir: str, own: str) -> str needs { std.sys.Fs, std.sys.Clock }
 /// changes, it hands over. Returns the exit code of that version, or nothing when this one has
 /// to do the work. On Linux and macOS the new version takes the place of this process.
 pub fn hand_over(argv: Vec<std.bytes.Bytes>) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys } {
-    if !enabled() || std.sys.Env.var_non_empty(STAGED) is .Some(_) { return .None }
+    if !enabled() { return .None }
     let dir = store()
     let version = if dir == "" { "" } else { successor(dir, VERSION) }
     if version == "" { return .None }
     let mark = marker(dir, version)
+    // This is that version.
+    if std.sys.Env.var_non_empty(STAGED) == .Some(mark.clone()) { return .None }
     let code: Option<u8> = try {
         let path = program(std.path.join(dir, version), std.sys.Process.self_path()?)
         let env = std.sys.Env.snapshot().set(STAGED, mark)?
@@ -152,17 +156,28 @@ pub fn chores() -> Chores needs { std.sys.Env, std.sys.Process } {
     let own = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return Chores { marker } }
     let updater = match std.os.target() {
         // The one for terminals: from the other, each program it runs would open a console.
-        .Windows => if own.ends_with(".exe") { "${own[..own.len() - 4]}.com" } else { own }
-        .Linux => std.sys.Env.var_non_empty("APPIMAGE") ?? own
-        _ => own
+        .Windows => if own.ends_with(".exe") { "${own[..own.len() - 4]}.com" } else { own.clone() }
+        .Linux => std.sys.Env.var_non_empty("APPIMAGE") ?? own.clone()
+        _ => own.clone()
     }
-    Chores { marker, checked: std.path.join(dir, "checked"), updater }
+    Chores { marker, dir, program: if std.os.target() is .Windows { own } else { updater.clone() }, updater }
 }
 
 /// This version works. False if somebody knew that already.
 pub fn Chores.passed(c: Chores) -> bool needs { std.sys.Fs } { c.marker != "" && discard(c.marker) }
 
-pub fn Chores.due(c: Chores) -> bool needs { std.sys.Fs, std.sys.Clock } { c.updater != "" && age(c.checked) > DAY_NS }
+pub fn Chores.due(c: Chores) -> bool needs { std.sys.Fs, std.sys.Clock } { c.updater != "" && age(std.path.join(c.dir, "checked")) > DAY_NS }
+
+/// The version that a restart would bring, or "".
+pub fn Chores.ready(c: Chores) -> str needs { std.sys.Fs, std.sys.Clock } { if c.dir == "" { "" } else { successor(c.dir, VERSION) } }
+
+/// How far the look for an update that began `since` ago is: it ends with "..." while that goes on. "" when
+/// nothing is known of it yet.
+pub fn Chores.status(c: Chores, since: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(c.dir, "checked")
+    let said = try { std.sys.Fs.read_regular_bounded(path, 65536)?.into_str()? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    if said.ends_with("...") || age(path) <= since.to_i64() { said } else { "" }
+}
 
 /// Looks for a newer release and stages it for the next start. Returns what to tell the user.
 pub fn run() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Failed } {
@@ -171,8 +186,21 @@ pub fn run() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Proc
     if dir == "" { fail Failed { why: "there is no home directory" } }
     try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.write_text(std.path.join(dir, "checked"), "")?
-        std.sys.Fs.with_lock(std.path.join(dir, "lock"), std.os.FlockMode.ExclusiveNonBlocking) { => fetch(dir)? }?
+        std.sys.Fs.with_lock(std.path.join(dir, "lock"), std.os.FlockMode.ExclusiveNonBlocking) { =>
+            // The players read this, see `Chores.status`.
+            let note = std.path.join(dir, "checked")
+            std.sys.write_text(note, "Checking for updates...")?
+            let said = try { fetch(dir)? } catch {
+                Failed { why } => { std.sys.write_text(note, "no update: $why")?; fail Failed { why } }
+                std.sys.IoError { kind, path } => {
+                    let why = "$path: ${kind.message()}"
+                    std.sys.write_text(note, "no update: $why")?
+                    fail Failed { why }
+                }
+            }
+            std.sys.write_text(note, said)?
+            said
+        }?
     } catch {
         std.sys.IoError { kind, path } => fail Failed { why: if kind is .WouldBlock { "another update is running" } else { "$path: ${kind.message()}" } }
         _ => ?
@@ -194,6 +222,7 @@ priv fn fetch(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, s
     let .Some(new) = newest(text, asset(), rank(have))? else { return "$have is the newest version" }
 
     let package = std.path.join(if std.os.target() is .Linux { app } else { work }, asset())
+    std.sys.write_text(std.path.join(dir, "checked"), "Downloading ${new.version}...")?
     download(new.url, package, PACKAGE_BYTES)?
     if digest(package)? != new.digest { fail Failed { why: "the download of ${new.version} is damaged: its checksum is wrong" } }
     match std.os.target() {
@@ -258,6 +287,7 @@ priv fn tool(name: str, args: [str]) needs { std.sys.Process } fails { Failed, s
     let out = std.sys.Process.run_status(command)?
     if out.status is .Code { code: 0 } { return }
     let said = std.text.trim(out.stderr)
+    if said.starts_with("curl: ") { fail Failed { why: said.clone() } }
     fail Failed { why: "$name: ${if out.timed_out { "it took too long" } else if said == "" { "it failed" } else { said }}" }
 }
 

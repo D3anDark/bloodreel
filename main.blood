@@ -31,6 +31,11 @@ const DRAG_NS: u64 = 1_000_000_000
 const POLL_NS: u64 = 1_000_000_000
 const LOOK_BYTES: u64 = 65536
 
+const CHECK: str = "Check for updates"
+/// How long the updater may take to start, and to end: its download is cut off after half an hour.
+const START_NS: u64 = 60_000_000_000
+const CHECK_NS: u64 = 2_400_000_000_000
+
 /// mpv's CLI defaults that libmpv turns off, then what fits its messages to our controller:
 /// it shows seeks itself, and its title takes the top edge.
 const DEFAULTS: [(str, str); 24] = [
@@ -266,6 +271,11 @@ struct Ui {
     chores: update.Chores
     /// When they are due; 0 once done.
     settled_at: u64
+    /// When the look for an update began, 0 while there is none; whether the user asked for it; and when
+    /// its state was read.
+    checking: u64 = 0
+    asked: bool = false
+    polled_at: u64 = 0
     drawn: str = ""
     /// The font that `s.letter` was measured for.
     measured: str = ""
@@ -560,6 +570,7 @@ priv fn play(args: Args, dir: str, own: str, chores: update.Chores) -> u8 needs 
     let today = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
     ui.s.december = today.date.month == 12
     ui.s.editable = ui.path != ""
+    if ui.path != "" && ui.chores.updater != "" { ui.s.update = CHECK }
     if own == "border" { ui.s.grip = number_of(p.get("wayland-edge-pixels-pointer")?) }
     ui.s.keys = osc.keys(json(p.get("input-bindings")?))
     for name in osc.LOOK { ui.s.base.push(value(p, name)?) }
@@ -633,11 +644,85 @@ priv fn play(args: Args, dir: str, own: str, chores: update.Chores) -> u8 needs 
             ui.settled_at = 0
             ui.chores.passed()
             // Without a configuration the player leaves no traces, so it does not update either.
-            if ui.path != "" && ui.s.theme.update && ui.chores.due() { run(p, ["run", ui.chores.updater.clone(), "--update=silent"])? }
+            news(p, mut ui)?
+            if ui.path != "" && ui.s.theme.update && ui.chores.due() { check(p, mut ui, false)? }
         }
+        if ui.checking != 0 && std.sys.Clock.now() >= ui.polled_at + POLL_NS { news(p, mut ui)? }
         refresh(p, mut ui)?
     }
     if ui.quit || ui.failed == 0 { 0 } else if ui.played == 0 { 2 } else { 3 }
+}
+
+/// Looks for an update in the background; `news` follows it.
+priv fn check(p: mpv.Player, mut ui: Ui, asked: bool) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock } fails { std.Malformed } {
+    ui.checking = std.sys.Clock.now()
+    ui.polled_at = ui.checking
+    ui.asked = asked
+    // The same failure is told again when the user asks again.
+    if asked { ui.said = "" }
+    ui.s.update = "Checking for updates..."
+    run(p, ["run", ui.chores.updater.clone(), "--update=silent"])?
+}
+
+/// Whether a newer version is ready, and how the look for one goes.
+priv fn news(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed } {
+    if ui.s.update == "" { return }
+    let now = std.sys.Clock.now()
+    ui.polled_at = now
+    let ready = ui.chores.ready()
+    if ready != "" && ui.s.ready == "" { run(p, ["show-text", "Bloodreel $ready is ready. Restart from the controller to use it.", "6000"])? }
+    ui.s.ready = ready.clone()
+    if ready != "" {
+        ui.checking = 0
+        ui.s.update = CHECK
+    }
+    if ui.checking == 0 { return }
+    let since = now - ui.checking
+    let said = ui.chores.status(since)
+    if since > (if said == "" { START_NS } else { CHECK_NS }) { said = "no update: the updater does not answer" }
+    if said == "" { return }
+    ui.s.update = said.clone()
+    if said.ends_with("...") { return }
+    ui.checking = 0
+    if !said.starts_with("no update: ") { return }
+    ui.s.update = if ui.asked { "Update failed, try again" } else { CHECK }
+    if ui.asked { say(p, mut ui, said)? }
+}
+
+/// Starts the program again, which hands over to the newer version, and ends this one. mpv keeps the place
+/// in the file.
+// ponytail: options and files go through text and the new player has no terminal; a name that is not UTF-8
+// and `resume-playback=no` lose their place. An exec of our own would fix the first two, but not on Windows.
+priv fn restart(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.Malformed } {
+    // Updates remove a version that is old enough, even while it runs, and mpv does not tell a failed start.
+    if !(try { std.sys.Fs.exists(ui.chores.program)? } catch { std.sys.IoError { .. } => false }) {
+        say(p, mut ui, "no restart: this version was removed, start Bloodreel again yourself")?
+        return
+    }
+    let line: Vec<str> = ["run", ui.chores.program.clone()]
+    for o in ui.given {
+        match real(p, o.name)? {
+            "start" | "playlist-start" | "shuffle" | "fullscreen" | "pause" | "window-maximized" | "volume" | "mute" | "speed" => continue
+            _ => line.push(if o.bare { "--${o.name}" } else { "--${o.name}=${std.text.from_utf8_lossy(o.value)}" })
+        }
+    }
+    for name in ["fullscreen", "pause", "window-maximized", "volume", "mute", "speed"] {
+        let now = p.get(name)?
+        if now != "" { line.push("--$name=$now") }
+    }
+    // The list is in its new order already.
+    if p.get("shuffle")? == "yes" { line.push("--shuffle=no") }
+    let files: Vec<str> = []
+    if !ui.s.idle {
+        for i in 0..number_of(p.get("playlist-count")?).to_u64() { files.push(p.get("playlist/$i/filename")?) }
+        if files.len() > 1 { line.push("--playlist-start=${number_of(p.get("playlist-pos")?).to_u64()}") }
+    }
+    line.push("--")
+    for f in files { line.push(f.clone()) }
+    if !ui.s.idle { run(p, ["write-watch-later-config"])? }
+    let code = p.command(line)?
+    if code < 0 { say(p, mut ui, "no restart: ${mpv.reason(code)}")?; return }
+    run(p, ["quit"])?
 }
 
 /// The directory that relative names are in. mpv believes $PWD, which is the nicer name of a
@@ -661,6 +746,7 @@ priv fn Ui.wait(ui: Ui) -> f64 needs { std.sys.Clock } {
     let due: u64 = if ui.shown && !ui.held() && ui.s.theme.visibility == "auto" { ui.hide_at } else { std.u64.MAX }
     if ui.unfocused && ui.path != "" { due = std.num.min(due, ui.read_at + POLL_NS) }
     if ui.settled_at != 0 { due = std.num.min(due, ui.settled_at) }
+    if ui.checking != 0 { due = std.num.min(due, ui.polled_at + POLL_NS) }
     if ui.zoom_at != 0 && ui.s.x >= 0.0 { due = std.num.min(due, ui.zoom_at) }
     if due == std.u64.MAX { -1.0 } else { due.saturating_sub(now).to_f64() / 1e9 }
 }
@@ -1078,6 +1164,8 @@ priv fn release(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.
         .Audio | .Sub | .Look => {
             ui.s.menu = if ui.s.menu == target { osc.Target.None } else { target }
             ui.s.scroll = (ui.s.current(target) ?? 0).saturating_sub(3)
+            // Another player may have fetched one.
+            if target == osc.Target.Look { news(p, mut ui)? }
         }
         .Row(i) => {
             let id = ui.s.entries(ui.s.menu)[i].id.clone()
@@ -1089,6 +1177,8 @@ priv fn release(p: mpv.Player, mut ui: Ui) needs { mpv.Lib, std.Unsafe, std.sys.
             }
             ui.s.menu = osc.Target.None
         }
+        .Update => restart(p, mut ui)?
+        .Pick(osc.UPDATE, _) => if ui.s.ready != "" { restart(p, mut ui)? } else { check(p, mut ui, true)? }
         .Pick(osc.MORE, _) => {
             ui.s.menu = osc.Target.None
             edit(p, mut ui)?
